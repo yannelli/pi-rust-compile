@@ -1,9 +1,20 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { builds, version } from "./builds.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+
+function cachedDigest(path) {
+    // QuickJS converts hash inputs to Latin-1. Keep the whole executable off that bridge.
+    if (process.versions.quickjs && process.platform !== "win32" && existsSync("/usr/bin/openssl")) {
+        return execFileSync("/usr/bin/openssl", ["dgst", "-sha256", "-binary", path], {
+            timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
+        }).toString("hex");
+    }
+    return digest(readFileSync(path));
+}
 
 export async function workerBinary(agentDir) {
     const platform = process.platform + "-" + process.arch;
@@ -12,11 +23,7 @@ export async function workerBinary(agentDir) {
     const name = "pi-rust-compile-" + platform + (process.platform === "win32" ? ".exe" : "");
     const directory = join(agentDir, "cache", "pi-rust-compile", sha);
     const binary = join(directory, name);
-    try {
-        if (digest(readFileSync(binary)) === sha) return binary;
-    } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-    }
+    if (existsSync(binary) && cachedDigest(binary) === sha) return binary;
     if (process.env.PI_OFFLINE) throw new Error("Compiler not cached. Start pi online once.");
     const url = `https://github.com/yannelli/pi-rust-compile/releases/download/v${version}/${name}`;
     const controller = new AbortController();
