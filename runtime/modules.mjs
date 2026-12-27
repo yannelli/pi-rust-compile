@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import Module from "node:module";
 import { pathToFileURL } from "node:url";
 
@@ -35,7 +36,20 @@ export function load(url, context, nextLoad) {
 
 let hooks;
 
-export function installModules(specs) {
+export async function installModules(specs, agentDir) {
+    const bundles = specs.filter(spec => spec.bundle).map(spec => spec.bundle);
+    if (bundles.length && process.versions.quickjs) {
+        // pi prefetches unclaimed files only. Compile our generated modules on
+        // the same QuickJS workers without executing factories out of order.
+        try {
+            const { default: host } = await import("pi:host");
+            host.call("ext.sync", "prefetch", bundles);
+        } catch {
+            // Older hosts still compile at import time.
+        }
+    } else if (bundles.length) {
+        Module.enableCompileCache?.(join(agentDir, "cache", "pi-rust-compile", "v8"));
+    }
     const entries = specs.filter(spec => spec.code !== undefined && !spec.standalone)
         // Node resolves symlinks before calling load(), including macOS /var -> /private/var.
         .map(({ path, code }) => [pathToFileURL(realpathSync(path)).href, code]);
@@ -55,8 +69,8 @@ export function closeModules() {
 }
 
 // Import only when pi reaches the extension's original slot, never during discovery.
-export function moduleFactory({ path, code, standalone }) {
-    const url = pathToFileURL(path).href;
+export function moduleFactory({ path, code, standalone, bundle }) {
+    const url = pathToFileURL(bundle ?? path).href;
     if (standalone) {
         // The worker emits only function declarations and a return of the factory.
         return Function('"use strict";' + code + '\n//# sourceURL=' + url)();

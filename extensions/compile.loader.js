@@ -26,9 +26,9 @@ export async function loadExtensions(paths, { agentDir, flags }) {
     }
     try {
         const specs = await prepare(paths);
-        installModules(specs);
+        await installModules(specs, agentDir);
         return new Map(specs.map(spec => [
-            spec.path, spec.code === undefined ? factory(spec) : moduleFactory(spec),
+            spec.path, spec.handlers ? factory(spec) : moduleFactory(spec),
         ]));
     } catch (error) {
         failure = error.message;

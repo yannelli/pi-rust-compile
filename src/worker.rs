@@ -45,10 +45,25 @@ fn dispatch(state: &mut Option<Session>, request: &Value) -> io::Result<Value> {
                 Value::String(s) if s == "standalone" => Target::Standalone,
                 _ => Target::Native,
             };
+            let paths = request["paths"]
+                .as_array()
+                .ok_or(invalid)?
+                .iter()
+                .map(|file| file.as_str().map(Path::new).ok_or(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
             let mut claimed = Vec::new();
-            for file in request["paths"].as_array().ok_or(invalid)? {
-                let path = file.as_str().ok_or(invalid)?;
-                match session.prepare_file(Path::new(path), target) {
+            for (path, prepared) in paths.iter().zip(session.prepare_batch(&paths, target)) {
+                match prepared {
+                    Some(Prepared::Bundle {
+                        path: bundle,
+                        inputs,
+                        bytes,
+                        cached,
+                    }) => {
+                        claimed.push(
+                            json!({"path":path, "bundle":bundle, "inputs":inputs, "bytes":bytes, "cached":cached}),
+                        );
+                    }
                     Some(Prepared::Native(id)) => {
                         let extension = session.extension(id).ok_or(invalid)?;
                         claimed.push(json!({"path":path, "id":id, "handlers":handlers(extension)}));

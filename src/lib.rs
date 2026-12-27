@@ -1,5 +1,6 @@
 mod cache;
 mod compiler;
+mod graph;
 mod machine;
 mod runtime;
 mod settings;

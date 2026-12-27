@@ -1,48 +1,14 @@
 use serde_json::{Value, json};
+mod preferences;
+use preferences::Settings;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
 use crate::{Artifact, Extension, cache, compile, compiler::MAX_SOURCE_BYTES};
-
-#[derive(Default)]
-struct Settings {
-    disabled: bool,
-    bypass: BTreeSet<String>,
-}
-
-impl Settings {
-    fn load(path: &Path) -> io::Result<Self> {
-        let text = match fs::read_to_string(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            other => other?,
-        };
-        let data: Value = serde_json::from_str(&text)?;
-        Ok(Self {
-            disabled: !serde_json::from_value::<bool>(data["enabled"].clone())?,
-            bypass: serde_json::from_value(data["bypass"].clone())?,
-        })
-    }
-
-    fn save(&self, path: &Path) -> io::Result<()> {
-        let data = json!({"enabled":!self.disabled, "bypass":self.bypass});
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = File::create_new(&tmp)?;
-        let result = (|| {
-            file.write_all(serde_json::to_string_pretty(&data)?.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -53,6 +19,12 @@ pub enum Target {
 
 pub enum Prepared {
     Native(usize),
+    Bundle {
+        path: PathBuf,
+        inputs: usize,
+        bytes: u64,
+        cached: bool,
+    },
     Optimized {
         code: String,
         standalone: bool,
@@ -115,23 +87,61 @@ impl Session {
     pub fn prepare(&mut self, path: &Path) -> Option<usize> {
         match self.prepare_file(path, Target::Native)? {
             Prepared::Native(id) => Some(id),
-            Prepared::Optimized { .. } => None,
+            Prepared::Optimized { .. } | Prepared::Bundle { .. } => None,
         }
     }
 
-    /// Only pass files the host has already selected for loading.
-    pub fn prepare_file(&mut self, path: &Path, target: Target) -> Option<Prepared> {
+    fn bypassed(&self, path: &Path) -> bool {
+        let key = path.to_string_lossy();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.saved.bypass.contains(key.as_ref())
+            || self.bypass.contains(key.as_ref())
+            || self.bypass.contains(name.as_ref())
+    }
+
+    /// Compile package entries together, but only those offered in this pass.
+    pub fn prepare_batch(&mut self, paths: &[&Path], target: Target) -> Vec<Option<Prepared>> {
+        let mut bundles = if self.enabled && !self.native_only && target != Target::Native {
+            crate::graph::bundles(
+                &self.cache.with_file_name("graphs"),
+                paths.iter().copied().filter(|p| !self.bypassed(p)),
+            )
+        } else {
+            Default::default()
+        };
+        paths
+            .iter()
+            .map(|path| {
+                if let Some(bundle) = bundles.remove(*path) {
+                    self.entries.push(Entry {
+                        path: path.to_str()?.to_owned(),
+                        status: "Bundled",
+                        extension: None,
+                    });
+                    Some(Prepared::Bundle {
+                        path: bundle.path,
+                        inputs: bundle.inputs,
+                        bytes: bundle.bytes,
+                        cached: bundle.cached,
+                    })
+                } else {
+                    self.prepare_file(path, target)
+                }
+            })
+            .collect()
+    }
+
+    fn prepare_file(&mut self, path: &Path, target: Target) -> Option<Prepared> {
         let key = path.to_str()?;
-        let name = path.file_name()?.to_str()?;
-        if !matches!(path.extension()?.to_str()?, "js" | "ts" | "mjs" | "mts") {
+        if !matches!(
+            path.extension()?.to_str()?,
+            "js" | "ts" | "mjs" | "mts" | "cjs" | "cts"
+        ) {
             return None;
         }
         let index = self.entries.len();
         let mut prepared = None;
-        let (status, extension) = if self.saved.bypass.contains(key)
-            || self.bypass.contains(key)
-            || self.bypass.contains(name)
-        {
+        let (status, extension) = if self.bypassed(path) {
             ("Bypassed", None)
         } else if !self.enabled {
             ("Off", None)
@@ -211,8 +221,18 @@ impl Session {
             .iter()
             .filter(|entry| entry.status == "Optimized")
             .count();
+        let bundled = self
+            .entries
+            .iter()
+            .filter(|entry| entry.status == "Bundled")
+            .count();
         let status = if !self.enabled {
             "off".to_owned()
+        } else if bundled > 0 {
+            format!(
+                "{count} native · {bundled} bundled · {optimized} optimized · {} total",
+                self.entries.len()
+            )
         } else if optimized == 0 {
             format!("{count}/{} native", self.entries.len())
         } else {
