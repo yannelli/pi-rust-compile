@@ -41,9 +41,8 @@ export function closeModules() {
 export function moduleFactory({ path, code, standalone }) {
     const url = pathToFileURL(path).href;
     if (standalone) {
-        // Only the AST-validated function expression is compiled here. The object
-        // gives anonymous factories their ES module name without invoking them.
-        return Function('"use strict";return ({default:' + code + '\n}).default;\n//# sourceURL=' + url)();
+        // The worker emits only function declarations and a return of the factory.
+        return Function('"use strict";' + code + '\n//# sourceURL=' + url)();
     }
     return async pi => {
         const { default: factory } = await import(url);

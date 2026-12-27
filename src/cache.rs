@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-const FORMAT: &str = concat!("esm-2:", env!("CARGO_PKG_VERSION"));
+const FORMAT: &str = concat!("esm-3:", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn load(dir: &Path, path: &Path, source: &str) -> Option<(Artifact, bool)> {
     use std::fmt::Write as _;

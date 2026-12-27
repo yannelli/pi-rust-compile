@@ -132,9 +132,10 @@ test("standalone factories keep strict mode, names and local state", async t => 
     const { agentDir, load, activate, pi, events } = await fixture(t);
     const file = join(agentDir, "standalone.ts");
     writeFileSync(file, `
+        function clean(text: string) { return text.trim(); }
         export default function (pi: any) {
             let n: number = 0;
-            pi.on("input", e => [this, e.text.trim(), ++n]);
+            pi.on("input", e => [this, clean(e.text), ++n]);
         }
     `);
     const batch = await load([file]);

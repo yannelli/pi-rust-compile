@@ -73,6 +73,37 @@ fn folded_constants_unlock_native_lowering() {
 }
 
 #[test]
+fn standalone_factories_exclude_module_context_and_effects() {
+    let path = Path::new("install.ts");
+    for source in [
+        "export default async pi => await pi.init()",
+        "export default () => import('./helper.js')",
+        "export default () => import.meta.url",
+        "initialize(); export default pi => pi.start()",
+        "export default () => eval('arguments')",
+    ] {
+        assert!(
+            matches!(
+                build(path, source),
+                Some(Artifact::Optimized {
+                    standalone: false,
+                    ..
+                })
+            ),
+            "{source}"
+        );
+    }
+    let helpers = "function format(s: string) {return s.trim()} export default function install(pi: any) {pi.print(format(pi.name))}";
+    assert!(matches!(
+        build(path, helpers),
+        Some(Artifact::Optimized {
+            standalone: true,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn rejects_unsupported_and_invalid_modules() {
     for source in [
         "export default function(",

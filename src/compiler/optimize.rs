@@ -63,9 +63,6 @@ pub(super) fn module<'a>(
 /// Isolated functions need neither a module loader nor a separate loader thread.
 pub(super) fn standalone(parsed: &ParserReturn<'_>, scoping: &Scoping) -> Option<String> {
     let program = &parsed.program;
-    let [Statement::ExportDefaultDeclaration(export)] = program.body.as_slice() else {
-        return None;
-    };
     let record = &parsed.module_record;
     if !record.import_metas.is_empty()
         || !record.dynamic_imports.is_empty()
@@ -75,22 +72,31 @@ pub(super) fn standalone(parsed: &ParserReturn<'_>, scoping: &Scoping) -> Option
     {
         return None;
     }
-    match &export.declaration {
-        ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
-            if let Some(name) = &f.id
-                && scoping.symbol_is_mutated(name.symbol_id.get()?)
-            {
-                return None;
+    // Only hoist declarations. Initializers, imports and other top-level work
+    // must still execute in the original module environment.
+    let mut body = String::new();
+    let mut result = None;
+    for statement in &program.body {
+        match statement {
+            Statement::FunctionDeclaration(helper) => {
+                body.push_str(helper.span.source_text(program.source_text));
             }
+            Statement::ExportDefaultDeclaration(export) => {
+                let text = export.declaration.span().source_text(program.source_text);
+                match &export.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) if f.id.is_some() => {
+                        body.push_str(text);
+                        result = Some(f.id.as_ref()?.name.to_string());
+                    }
+                    ExportDefaultDeclarationKind::FunctionDeclaration(_)
+                    | ExportDefaultDeclarationKind::ArrowFunctionExpression(_) => {
+                        result = Some(format!("({{default:{text}}}).default"));
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
         }
-        ExportDefaultDeclarationKind::ArrowFunctionExpression(_) => {}
-        _ => return None,
     }
-    Some(
-        export
-            .declaration
-            .span()
-            .source_text(program.source_text)
-            .to_owned(),
-    )
+    Some(format!("{body}return {};", result?))
 }
