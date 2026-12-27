@@ -95,6 +95,40 @@ fn js_tool_and_hooks_share_a_binary() {
 }
 
 #[test]
+fn sdk_tool_lowers_only_verified_bindings() {
+    let source = r#"
+        import { Type } from "@earendil-works/pi-ai";
+        import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+        const greeting = defineTool({
+            name:"greeting", description:"Greet",
+            parameters: Type.Object({ person: Type.String({description:"Recipient"}) }),
+            async execute(id, args) { return {content:[{type:"text", text:`Hi ${args.person}!`}]} }
+        });
+        export default function (api: ExtensionAPI) { api.registerTool(greeting); }
+    "#;
+    let path = Path::new("greet.ts");
+    let ext = compile(path, source).unwrap();
+    assert_eq!(
+        ext.registrations()[0]["parameters"],
+        json!({"type":"object","properties":{"person":{"type":"string","description":"Recipient"}},"required":["person"]})
+    );
+    assert_eq!(
+        ext.invoke(0, &[json!("Ryan")]).unwrap()["result"]["content"][0]["text"],
+        "Hi Ryan!"
+    );
+    for invalid in [
+        source.replace("@earendil-works/pi-ai", "elsewhere"),
+        source.replace("Type.String", "Type.Number"),
+        source.replace("description:\"Recipient\"", "default: sideEffect()"),
+        source
+            .replace("api: ExtensionAPI", "greeting: ExtensionAPI")
+            .replace("api.registerTool", "greeting.registerTool"),
+    ] {
+        assert!(compile(path, &invalid).is_none());
+    }
+}
+
+#[test]
 fn fallback_is_whole_file_even_for_unreachable_code() {
     let valid = r#"pi.on("input", e => ({action:"continue"}));"#;
     for extra in [

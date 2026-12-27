@@ -9,6 +9,7 @@ use serde_json::json;
 use std::path::Path;
 
 mod handler;
+mod tools;
 use handler::Handler;
 
 pub(super) fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
@@ -32,9 +33,11 @@ pub(super) fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
     }
     let mut module = Module::default();
     let mut found = false;
+    let mut tools = tools::Tools::default();
     for statement in &parsed.program.body {
         match statement {
-            Statement::ImportDeclaration(import) if import.import_kind.is_type() => {}
+            Statement::ImportDeclaration(import) if !found => tools.import(import)?,
+            Statement::VariableDeclaration(decl) if !found => tools.declare(decl)?,
             Statement::TSInterfaceDeclaration(_) | Statement::TSTypeAliasDeclaration(_) => {}
             Statement::ExportDefaultDeclaration(export) if !found => {
                 found = true;
@@ -42,13 +45,18 @@ pub(super) fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
                     ExportDefaultDeclarationKind::FunctionDeclaration(function)
                         if !function.generator =>
                     {
-                        factory(&mut module, &function.params, function.body.as_ref()?)?;
+                        factory(
+                            &mut module,
+                            &mut tools,
+                            &function.params,
+                            function.body.as_ref()?,
+                        )?;
                     }
                     ExportDefaultDeclarationKind::ArrowFunctionExpression(arrow) => {
                         let ArrowFunctionBody::FunctionBody(body) = &arrow.body else {
                             return None;
                         };
-                        factory(&mut module, &arrow.params, body)?;
+                        factory(&mut module, &mut tools, &arrow.params, body)?;
                     }
                     _ => return None,
                 }
@@ -57,6 +65,7 @@ pub(super) fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
         }
     }
     if !found
+        || !tools.done()
         || !SemanticBuilder::new_compiler()
             .build(&parsed.program)
             .diagnostics
@@ -108,10 +117,11 @@ fn property<'a>(item: &'a ObjectPropertyKind<'a>) -> Option<(String, &'a Express
     (name != "__proto__").then_some((name, &prop.value))
 }
 
-fn factory(
+fn factory<'a>(
     module: &mut Module,
-    params: &FormalParameters<'_>,
-    body: &FunctionBody<'_>,
+    tools: &mut tools::Tools<'a>,
+    params: &FormalParameters<'a>,
+    body: &'a FunctionBody<'a>,
 ) -> Option<()> {
     let [api] = *names(params)?.as_slice() else {
         return None;
@@ -160,7 +170,7 @@ fn factory(
                         handler?,
                     )
                 }
-                ("registerTool", [options]) => tool(options.as_expression()?)?,
+                ("registerTool", [options]) => tools.resolve(api, options.as_expression()?)?,
                 _ => return None,
             };
         let mut handler = Handler::new(&registration, module);
@@ -170,60 +180,4 @@ fn factory(
         module.registrations.push(registration);
     }
     Some(())
-}
-
-// Tool parameters are literal JSON schemas, not arbitrary runtime constructors.
-fn tool<'a>(expr: &'a Expression<'a>) -> Option<(serde_json::Value, &'a Expression<'a>)> {
-    let Expression::ObjectExpression(options) = expr else {
-        return None;
-    };
-    let mut result = json!({"kind":"tool"});
-    let mut execute = None;
-    for item in &options.properties {
-        let (key, value) = property(item)?;
-        if result.get(&key).is_some() {
-            return None;
-        }
-        match key.as_str() {
-            "name" | "label" | "description" => result[key] = json!(string(value)?),
-            "parameters" => result[key] = literal(value, 0)?,
-            "execute" if execute.is_none() => execute = Some(value),
-            _ => return None,
-        }
-    }
-    result.get("name")?;
-    result.get("description")?;
-    if result["parameters"]["type"] != "object" {
-        return None;
-    }
-    Some((result, execute?))
-}
-
-fn literal(expr: &Expression<'_>, depth: usize) -> Option<serde_json::Value> {
-    if depth > 12 {
-        return None;
-    }
-    match expr {
-        Expression::ObjectExpression(object) => {
-            let mut result = json!({});
-            for item in &object.properties {
-                let (key, value) = property(item)?;
-                if result.get(&key).is_some() {
-                    return None;
-                }
-                result[key] = literal(value, depth + 1)?;
-            }
-            Some(result)
-        }
-        Expression::ArrayExpression(array) => {
-            let items = array
-                .elements
-                .iter()
-                .map(|item| literal(item.as_expression()?, depth + 1))
-                .collect::<Option<Vec<_>>>()?;
-            Some(serde_json::Value::Array(items))
-        }
-        Expression::BooleanLiteral(b) => Some(json!(b.value)),
-        _ => Some(json!(string(expr)?)),
-    }
 }
