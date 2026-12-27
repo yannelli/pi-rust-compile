@@ -20,8 +20,8 @@ async function fixture(t) {
         on: (event, fn) => events.set(event, fn),
     };
     const load = (paths, flags = {}) => loadExtensions(paths, { agentDir, flags });
-    t.after(() => {
-        events.get("session_shutdown")?.();
+    t.after(async () => {
+        await events.get("session_shutdown")?.();
         rmSync(agentDir, { recursive: true, force: true });
     });
     return { agentDir, binary, pkg, load, activate: () => activate(pi), pi, commands, events, tools };

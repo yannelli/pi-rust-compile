@@ -4,6 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 // One worker per runner. Handlers send just their declared inputs, never an event or context.
 export function startWorker(binary) {
     const child = spawn(binary, ["--worker"], { stdio: ["pipe", "pipe", "ignore"] });
+    const exited = new Promise(resolve => child.once("close", () => resolve()));
     const pending = new Map();
     const decoder = new StringDecoder("utf8");
     let buffer = "";
@@ -58,5 +59,16 @@ export function startWorker(binary) {
             child.stdin.write(line + "\n");
         });
     }
-    return { call, close };
+    return {
+        call,
+        async close() {
+            close();
+            const timer = setTimeout(() => child.kill(), 2000);
+            try {
+                await exited;
+            } finally {
+                clearTimeout(timer);
+            }
+        },
+    };
 }
