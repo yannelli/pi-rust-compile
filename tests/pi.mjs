@@ -1,6 +1,6 @@
 // Run with pi-rust on PATH. The profile is offline and isolated from the user's extensions.
 import assert from "node:assert/strict";
-import { realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import Module from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,6 +8,50 @@ import { pathToFileURL } from "node:url";
 import { createProfile, startup } from "../scripts/profile.mjs";
 
 for (const runtime of ["quickjs", "node"]) {
+    test(`pi runs compiled dependencies and lazy SDK callbacks on ${runtime}`, async t => {
+        const profile = createProfile();
+        t.after(profile.close);
+        const settings = join(profile.agent, "settings.json");
+        const config = JSON.parse(readFileSync(settings));
+        const root = join(profile.root, "extension");
+        mkdirSync(root);
+        config.packages.push(root);
+        writeFileSync(settings, JSON.stringify(config));
+        writeFileSync(join(root, "package.json"), JSON.stringify({
+            name: "example-plugin", type: "module", pi: { extensions: ["index.ts"] },
+        }));
+        writeFileSync(join(root, "index.ts"), 'export { default } from "./main.ts";');
+        writeFileSync(join(root, "main.ts"), `
+            import {defineTool} from "@earendil-works/pi-coding-agent";
+            import {next} from "./counter.ts";
+            export default function install(pi: any) {
+                const n = next();
+                pi.on("session_start", async () => {
+                    const { read } = await import("./later.ts");
+                    pi.registerCommand("graph-test", {
+                        description: [n, read(), typeof defineTool].join(" "), handler() {}
+                    });
+                });
+            }
+        `);
+        writeFileSync(join(root, "later.ts"), `
+            import {next} from "./counter.ts";
+            function probe() { if(false) throw Error("lost branch"); return next(); }
+            export const read = () => probe() + ":" + !probe.toString().includes("lost branch");
+        `);
+        const counter = join(root, "counter.ts");
+        for (const [mode, start, expected] of [
+            ["off", 0, "1 2:false function"],
+            ["on", 0, "1 2:true function"],
+            ["on", 0, "1 2:true function"],
+            ["on", 2, "3 4:true function"],
+        ]) {
+            writeFileSync(counter, `let n: number = ${start}; export function next() {return ++n}`);
+            const { commands, stderr } = await startup(profile, "pi", runtime, mode);
+            assert.equal(commands.find(c => c.name === "graph-test")?.description, expected, stderr);
+        }
+    });
+
     test(`pi loads optimized TypeScript with the SDK on ${runtime}`, async t => {
         const profile = createProfile();
         t.after(profile.close);
