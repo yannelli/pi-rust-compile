@@ -15,7 +15,7 @@ Type-only imports are erased. Static tools can use the SDK's `defineTool` wrappe
 
 ## Check files outside pi
 
-The optional [release binary](https://github.com/yannelli/pi-rust-compile/releases/latest) checks files without invoking their handlers. It isn't required to install the extension.
+The same [Rust binary](https://github.com/yannelli/pi-rust-compile/releases/latest) can check files without starting pi or invoking their handlers.
 
 ```sh
 pi-rust-compile --json examples/short.ts
@@ -23,6 +23,8 @@ pi-rust-compile --json examples/short.ts
 
 ## Build and release
 
-Run `cargo test --locked` and `cargo clippy --all-targets --locked -- -D warnings`. The release workflow tests native builds and publishes checksummed archives. Conventional Commits determine the next version: `fix:` and `perf:` bump the patch, `feat:` bumps the minor, and `!:` or `BREAKING CHANGE:` bumps the major.
+Run `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked && node --test tests/loader.mjs`. The release workflow tests native builds and publishes checksummed archives. Conventional Commits determine the next version: `fix:` and `perf:` bump the patch, `feat:` bumps the minor, and `!:` or `BREAKING CHANGE:` bumps the major.
 
-Pi pins the compiler crate at build time. The Git install enables it for the user profile; it never downloads machine code to execute. Update pi to get a newer compiler engine.
+The release commit pins the worker version and each platform's SHA-256 in `runtime/builds.mjs`. The loader verifies the executable in `<agentDir>/cache/pi-rust-compile/<sha>/` before starting it. With `PI_OFFLINE=1`, a missing or invalid worker leaves the original files in use. Update the Git package to update the compiler independently of pi.
+
+Each loader owns one worker. The loader sends only file paths from the current pass and the fields each handler reads. Handlers with no variable inputs are evaluated once during preparation. Other handlers use a request over the worker's private stdio pipes. The worker runs as the current user, not in a sandbox. If it exits during a session, use `/reload` to rebuild the registrations.

@@ -10,9 +10,9 @@ A Rust compiler for [pi-rust](https://github.com/yannelli/pi-rust) extensions. I
 pi install git:yannelli/pi-rust-compile
 ```
 
-Start pi again and open **`/compile`**. Compilation is on by default. No Node.js, Cargo, separate compiler download, or changes to your extensions.
+Start pi again and open **`/compile`**. Compilation is on by default. On first use, the extension downloads its Rust worker and verifies it against the SHA-256 pinned in the installed package. No Node.js or Cargo required.
 
-**Requires a build that includes [pi-rust #585](https://github.com/yannelli/pi-rust/pull/585).** On older builds, `/compile` reports that the loader is missing and leaves extensions unchanged.
+**Requires a build that includes [pi-rust #585](https://github.com/yannelli/pi-rust/pull/585).** Install it as a user package. Older pi builds and project installs leave extensions unchanged.
 
 ## Which extensions compile?
 
@@ -23,7 +23,7 @@ Start pi again and open **`/compile`**. Compilation is on by default. No Node.js
 | Bypassed | A file you excluded. |
 | Off | Compilation is disabled. |
 
-The first release supports simple **event handlers, slash commands, and tools**. Examples include input transforms, tool-name checks, notifications, and text results built from required string arguments. [See a TypeScript example](examples/short.ts) or [check the supported syntax](docs/compatibility.md).
+The compiler supports simple **event handlers, slash commands, and tools**. Examples include input transforms, tool-name checks, notifications, and text results built from required string arguments. [See a TypeScript example](examples/short.ts) or [check the supported syntax](docs/compatibility.md).
 
 ## How do I bypass an extension?
 
@@ -47,6 +47,8 @@ Flags override the corresponding environment variables. Temporary bypasses accep
 
 ## Does this replace QuickJS?
 
-No. The compiled handlers run inside pi's Rust process. Pi still uses its existing bridge for registration, event order, and UI calls. Other extensions keep using QuickJS or Node. Native code lives only for the session and is rebuilt on reload. No executable cache is written to disk.
+No. Pi passes selected files to an extension loader before importing them. A separate Rust process compiles compatible handlers and runs their machine code. The extension registers them through pi’s normal API. The original file never loads into QuickJS or Node unless the loader declines it.
+
+Only the worker executable is cached. Generated code lives in memory until reload or shutdown. If the worker is missing or fails verification, pi loads the original files instead.
 
 [Startup measurements](docs/performance.md) · [Rust releases](https://github.com/yannelli/pi-rust-compile/releases) · [MIT license](LICENSE)

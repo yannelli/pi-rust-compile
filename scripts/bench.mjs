@@ -1,17 +1,16 @@
-// Run with an optimized pi-rust build that includes compiler support. No prompts or provider calls.
+// Run with an optimized pi-rust build that includes pre-import loaders. No prompts or provider calls.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, copyFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { localInstall } from "./local-install.mjs";
 
 const pi = process.argv[2] ?? "pi";
 const rounds = Number(process.argv[3] ?? 11);
 const root = mkdtempSync(join(tmpdir(), "pi-compile-bench-"));
 const agent = join(root, "agent");
-const pkg = join(agent, "git/github.com/yannelli/pi-rust-compile");
 const files = join(agent, "extensions");
 const env = { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: agent, PI_TIMING: "1", PI_OFFLINE: "1" };
 const median = values => values.sort((a,b) => a-b)[Math.floor(values.length/2)];
@@ -44,10 +43,8 @@ async function run(mode, expected) {
 }
 
 try {
-    mkdirSync(join(pkg,"extensions"), {recursive:true});
+    localInstall(agent);
     mkdirSync(files, {recursive:true});
-    copyFileSync(fileURLToPath(new URL("../extensions/activate.js",import.meta.url)),join(pkg,"extensions/activate.js"));
-    writeFileSync(join(agent,"settings.json"),JSON.stringify({packages:["git:yannelli/pi-rust-compile"]}));
     writeFileSync(join(agent,"models.json"), JSON.stringify({providers:{
         local:{baseUrl:"http://127.0.0.1:1",api:"openai-completions",apiKey:"offline",models:[{id:"tiny",name:"Tiny",contextWindow:16000,maxTokens:1024}]}
     }}));

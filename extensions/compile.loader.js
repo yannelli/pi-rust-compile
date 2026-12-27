@@ -1,0 +1,87 @@
+import { workerBinary } from "../runtime/binary.mjs";
+import { startWorker } from "../runtime/client.mjs";
+
+let options;
+let worker;
+let failure;
+const deferred = [];
+
+async function prepare(paths) {
+    if (!worker) worker = startWorker(await workerBinary(options.agentDir));
+    return worker.call("prepare", { ...options, paths });
+}
+
+// pi calls this once per discovery pass, with only the paths still available to this loader.
+export async function loadExtensions(paths, { agentDir, flags }) {
+    options ??= {
+        agentDir,
+        mode: flags.compile ?? process.env.PI_COMPILE,
+        bypass: flags["compile-bypass"] ?? process.env.PI_COMPILE_BYPASS,
+    };
+    if (failure || (!paths.length && worker)) return;
+    if ((!paths.length || ["off", "false", "0"].includes(options.mode)) && !worker) {
+        deferred.push(...paths);
+        return;
+    }
+    try {
+        const specs = await prepare(paths);
+        return new Map(specs.map(spec => [spec.path, factory(spec)]));
+    } catch (error) {
+        failure = error.message;
+        worker?.close();
+    }
+}
+
+function factory(spec) {
+    return pi => {
+        spec.handlers.forEach(({ kind, inputs, constant, ...definition }, handler) => {
+            const run = async (data, ctx) => {
+                const output = constant === undefined
+                    ? await worker.call("run", {
+                        extension: spec.id, handler,
+                        values: inputs.map(key => kind === "command" ? data : data[key]),
+                    })
+                    : constant;
+                if (!output) return;
+                for (const [method, ...args] of output.ui) ctx.ui[method](...args);
+                if (constant && output.result) return JSON.parse(JSON.stringify(output.result));
+                return output.result;
+            };
+            if (kind === "event") pi.on(definition.name, run);
+            if (kind === "command") pi.registerCommand(definition.name, {
+                description: definition.description ?? undefined, handler: run,
+            });
+            if (kind === "tool") pi.registerTool({
+                ...definition, execute: (_id, params, _signal, _update, ctx) => run(params, ctx),
+            });
+        });
+    };
+}
+
+export default function compile(pi) {
+    pi.registerFlag("compile", { type: "string", description: "Native compilation: on or off" });
+    pi.registerFlag("compile-bypass", { type: "string", description: "Skip comma-separated filenames or paths" });
+    pi.on("session_shutdown", () => worker?.close());
+    pi.registerCommand("compile", {
+        description: options && !failure ? "Manage native compilation" : "Check native compiler support",
+        async handler(_, ctx) {
+            if (!options) {
+                ctx.ui.notify("Install as a user package on pi-rust with extension loader support.", "warning");
+                return;
+            }
+            if (failure) {
+                ctx.ui.notify("Native compilation unavailable: " + failure, "warning");
+                return;
+            }
+            if (!worker) await prepare(deferred);
+            while (true) {
+                const { title, choices } = await worker.call("menu");
+                const selected = await ctx.ui.select(title, choices);
+                const choice = choices.indexOf(selected);
+                if (choice < 0) return;
+                await worker.call("toggle", { choice });
+                ctx.ui.notify("Saved. Run /reload to apply.", "info");
+            }
+        },
+    });
+}
