@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import Module from "node:module";
 import { pathToFileURL } from "node:url";
 
@@ -31,7 +32,8 @@ let hooks;
 
 export function installModules(specs) {
     const entries = specs.filter(spec => spec.code !== undefined && !spec.standalone)
-        .map(({ path, code }) => [pathToFileURL(path).href, code]);
+        // Node resolves symlinks before calling load(), including macOS /var -> /private/var.
+        .map(({ path, code }) => [pathToFileURL(realpathSync(path)).href, code]);
     if (!entries.length) return;
     if (typeof Module.registerHooks === "function") {
         hooks ??= Module.registerHooks({ load });

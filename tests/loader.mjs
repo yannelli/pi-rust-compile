@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -106,7 +106,9 @@ test("native equality branches dispatch without a live worker and return fresh o
 
 test("optimized modules run in order at the original URL with live imports and async state", async t => {
     const { agentDir, load, activate, commands, events, pi } = await fixture(t);
-    const file = join(agentDir, "state #1.ts");
+    const alias = join(agentDir, "alias");
+    symlinkSync(agentDir, alias, "junction");
+    const file = join(alias, "state #1.ts");
     const second = join(agentDir, "second.mjs");
     const helper = join(agentDir, "counter.mjs");
     writeFileSync(helper, "export let count = 0; export function increment() { count++; }");
@@ -143,7 +145,7 @@ test("optimized modules run in order at the original URL with live imports and a
     writeFileSync(file, "throw Error('the loader read the original file')");
     await batch.get(file)(pi);
     await later.get(second)(pi);
-    assert.equal(commands.get("one").description, pathToFileURL(file).href);
+    assert.equal(commands.get("one").description, pathToFileURL(realpathSync(file)).href);
     assert.deepEqual(await commands.get("one").handler("Pi"), ["PI", 2, 1]);
     assert.deepEqual(await commands.get("two").handler("Pi"), ["pi", 3, 2]);
     assert.equal(commands.get("count").handler(), 3);
