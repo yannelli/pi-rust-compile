@@ -78,6 +78,7 @@ fn handlers(extension: &Extension) -> Vec<Value> {
     for (index, handler) in handlers.iter_mut().enumerate() {
         // Pure handlers with no variable inputs need no per-event IPC. This also lets
         // shutdown handlers run in their original slots after the worker has stopped.
+        let cases = handler.as_object_mut().unwrap().remove("cases");
         let inputs = handler["inputs"]
             .as_array()
             .expect("compiler emits an input list");
@@ -88,6 +89,23 @@ fn handlers(extension: &Extension) -> Vec<Value> {
             handler["constant"] = extension
                 .invoke(index, &values)
                 .expect("validated static inputs");
+        } else if let Some(Value::Array(keys)) = cases {
+            // Only === and !== can inspect this one input. All other strings
+            // take the same path as the first non-key we find.
+            let mut other = String::new();
+            while keys.iter().any(|key| key == &other) {
+                other.push('\0');
+            }
+            let run = |key| extension.invoke(index, &[key]).expect("validated case");
+            let fallback = run(Value::String(other));
+            let entries: Vec<_> = keys
+                .into_iter()
+                .map(|key| {
+                    let output = run(key.clone());
+                    Value::Array(vec![key, output])
+                })
+                .collect();
+            handler["dispatch"] = json!({"entries": entries, "fallback": fallback});
         }
     }
     handlers

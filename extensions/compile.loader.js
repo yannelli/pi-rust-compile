@@ -38,17 +38,25 @@ export async function loadExtensions(paths, { agentDir, flags }) {
 
 function factory(spec) {
     return pi => {
-        spec.handlers.forEach(({ kind, inputs, constant, ...definition }, handler) => {
+        spec.handlers.forEach(({ kind, inputs, constant, dispatch, ...definition }, handler) => {
+            const cases = dispatch && new Map(dispatch.entries);
             const run = async (data, ctx) => {
-                const output = constant === undefined
-                    ? await worker.call("run", {
+                let output = constant;
+                if (cases) {
+                    const key = kind === "command" ? data : data[inputs[0]];
+                    if (typeof key !== "string") throw new TypeError("Expected a string");
+                    output = cases.has(key) ? cases.get(key) : dispatch.fallback;
+                } else if (output === undefined) {
+                    output = await worker.call("run", {
                         extension: spec.id, handler,
                         values: inputs.map(key => kind === "command" ? data : data[key]),
-                    })
-                    : constant;
+                    });
+                }
                 if (!output) return;
                 for (const [method, ...args] of output.ui) ctx.ui[method](...args);
-                if (constant && output.result) return JSON.parse(JSON.stringify(output.result));
+                if ((constant || cases) && typeof output.result === "object") {
+                    return JSON.parse(JSON.stringify(output.result));
+                }
                 return output.result;
             };
             if (kind === "event") pi.on(definition.name, run);

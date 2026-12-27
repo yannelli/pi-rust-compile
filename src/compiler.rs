@@ -245,7 +245,13 @@ fn factory<'a>(
             };
         let mut handler = Handler::new(&registration, module);
         let instructions = handler.compile(callback)?;
-        registration["inputs"] = json!(handler.inputs);
+        let Handler { inputs, cases, .. } = handler;
+        if inputs.len() == 1
+            && let Some(keys) = cases
+        {
+            registration["cases"] = json!(keys);
+        }
+        registration["inputs"] = json!(inputs);
         module.bodies.push(instructions);
         module.registrations.push(registration);
     }

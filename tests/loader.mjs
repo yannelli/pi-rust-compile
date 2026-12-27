@@ -65,6 +65,44 @@ test("worker handles concurrent calls, trust batches, flags and the menu", async
     assert.deepEqual(settings.bypass, [file]);
 });
 
+test("native equality branches dispatch without a live worker and return fresh objects", async t => {
+    const { agentDir, load, activate, events, pi } = await fixture(t);
+    const file = join(agentDir, "gate.ts");
+    writeFileSync(file, `export default function(pi) {
+        pi.on("tool_call", (e, ctx) => {
+            if (e.toolName === "") return;
+            if (e.toolName !== "read") {
+                ctx.ui.notify("Blocked");
+                return {block:true, reason:"Read only"};
+            }
+            return {block:false};
+        });
+        pi.on("tool_result", e => {
+            if (e.toolName === "read") return {text:"ok"};
+            return {text:e.toolName};
+        });
+        pi.on("input", e => {
+            if (e.text.startsWith("/")) return {action:"handled"};
+        });
+    }`);
+    const batch = await load([file]);
+    activate();
+    batch.get(file)(pi);
+    assert.deepEqual(await events.get("tool_result")({ toolName: "write" }), { text: "write" });
+    assert.equal(await events.get("input")({ text: "/go" }).then(r => r.action), "handled");
+    await events.get("session_shutdown")();
+    const notices = [];
+    const run = toolName => events.get("tool_call")({ toolName }, { ui: { notify: s => notices.push(s) } });
+    assert.equal(await run(""), undefined);
+    assert.deepEqual(await run("read"), { block: false });
+    (await run("edit")).block = false;
+    assert.deepEqual(await run("__proto__"), { block: true, reason: "Read only" });
+    assert.deepEqual(notices, ["Blocked", "Blocked"]);
+    await assert.rejects(run(1), TypeError);
+    await assert.rejects(events.get("tool_result")({ toolName: "edit" }), /stopped/);
+    await assert.rejects(events.get("input")({ text: "/go" }), /stopped/);
+});
+
 test("optimized modules run in order at the original URL with live imports and async state", async t => {
     const { agentDir, load, activate, commands, events, pi } = await fixture(t);
     const file = join(agentDir, "state #1.ts");

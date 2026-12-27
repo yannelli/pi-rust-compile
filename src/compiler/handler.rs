@@ -8,6 +8,7 @@ pub(super) struct Handler<'a> {
     module: &'a mut Module,
     params: Vec<String>,
     pub inputs: Vec<String>,
+    pub cases: Option<Vec<String>>,
 }
 
 impl<'a> Handler<'a> {
@@ -17,6 +18,7 @@ impl<'a> Handler<'a> {
             module,
             params: Vec::new(),
             inputs: Vec::new(),
+            cases: Some(Vec::new()),
         }
     }
 
@@ -132,7 +134,18 @@ impl<'a> Handler<'a> {
                     "!==" => runtime::unequal,
                     _ => return None,
                 };
-                (helper, &binary.left, string(&binary.right)?)
+                let value = string(&binary.right)?;
+                if let Some(cases) = &mut self.cases
+                    && !cases.iter().any(|s| s == value)
+                {
+                    // Bound the number of branch outputs sent across stdio.
+                    if cases.len() < 16 {
+                        cases.push(value.to_owned());
+                    } else {
+                        self.cases = None;
+                    }
+                }
+                (helper, &binary.left, value)
             }
             Expression::CallExpression(call) => {
                 let Expression::StaticMemberExpression(member) = &call.callee else {
@@ -147,6 +160,7 @@ impl<'a> Handler<'a> {
                     "includes" => runtime::includes,
                     _ => return None,
                 };
+                self.cases = None;
                 (helper, &member.object, string(value.as_expression()?)?)
             }
             _ => return None,
@@ -196,6 +210,8 @@ impl<'a> Handler<'a> {
         if let Some(s) = string(expr) {
             return Some(Data::String(s.to_owned()));
         }
+        // Once an input contributes to the output, a lookup cannot represent all strings.
+        self.cases = None;
         if let Expression::TemplateLiteral(lit) = expr {
             let mut parts = Vec::new();
             for (i, quasi) in lit.quasis.iter().enumerate() {
