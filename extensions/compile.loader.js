@@ -36,6 +36,17 @@ export async function loadExtensions(paths, { agentDir, flags }) {
     }
 }
 
+// A caller can mutate a result. Keep the precomputed template private.
+function copyResult(value) {
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(copyResult);
+    const copy = { ...value };
+    for (const key of Object.keys(copy)) {
+        if (typeof copy[key] === "object") copy[key] = copyResult(copy[key]);
+    }
+    return copy;
+}
+
 function factory(spec) {
     return pi => {
         spec.handlers.forEach(({ kind, inputs, constant, dispatch, ...definition }, handler) => {
@@ -54,10 +65,7 @@ function factory(spec) {
                 }
                 if (!output) return;
                 for (const [method, ...args] of output.ui) ctx.ui[method](...args);
-                if ((constant || cases) && typeof output.result === "object") {
-                    return JSON.parse(JSON.stringify(output.result));
-                }
-                return output.result;
+                return constant || cases ? copyResult(output.result) : output.result;
             };
             if (kind === "event") pi.on(definition.name, run);
             if (kind === "command") pi.registerCommand(definition.name, {

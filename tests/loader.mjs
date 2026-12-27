@@ -47,6 +47,7 @@ test("worker handles concurrent calls, trust batches, flags and the menu", async
     const results = await Promise.all(inputs.map(text => events.get("input")({ text })));
     assert.deepEqual(results.map(x => x.text), inputs);
     const tool = tools.get("hello");
+    (await tool.execute()).content[0].text = "changed";
     (await tool.execute()).content.pop();
     assert.equal((await tool.execute()).content[0].text, "ok");
     const notices = [];
