@@ -10,6 +10,16 @@ export function initialize(entries) {
     for (const [url, code] of entries) sources.set(url, code);
 }
 
+// QuickJS's hook resolver requires an explicit JSON type, unlike pi's normal loader.
+export async function resolve(specifier, context, nextResolve) {
+    const result = await nextResolve(specifier, context);
+    if (process.versions.quickjs && result.format === "json"
+        && !result.importAttributes && context.importAttributes.type === undefined) {
+        return { ...result, importAttributes: { ...context.importAttributes, type: "json" } };
+    }
+    return result;
+}
+
 export function load(url, context, nextLoad) {
     const code = sources.get(url);
     if (code === undefined || context.importAttributes?.type) return nextLoad(url, context);
