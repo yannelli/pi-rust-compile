@@ -1,0 +1,18 @@
+[package]
+name = "pi-rust-compile"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Native JavaScript and TypeScript extension compiler for pi-rust"
+repository = "https://github.com/yannelli/pi-rust-compile"
+license = "MIT"
+
+[dependencies]
+dynasmrt = "=5.1.0"
+# Match pi-js so the linked compiler reuses the host's parser.
+oxc_allocator = "=0.153.0"
+oxc_ast = "=0.153.0"
+oxc_parser = "=0.153.0"
+oxc_semantic = "=0.153.0"
+oxc_span = "=0.153.0"
+serde_json = { version = "=1.0.157", features = ["preserve_order"] }
