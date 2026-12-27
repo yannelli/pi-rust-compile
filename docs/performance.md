@@ -4,28 +4,42 @@ Measured on Linux ARM64 (Neoverse V3) with pi-rust 0.13.34. Startup and callback
 
 ## npm packages
 
-Median `createAgentSessionRuntime` times in milliseconds with the [release worker at ded19fb](https://github.com/yannelli/pi-rust-compile/commit/ded19fb). Each row used a separate profile with the compiler installed. The last row loaded all four packages together. QuickJS used seven launches per mode and Node 24.19.0 used five. The npm installs were not timed.
+All four packages together started **62 ms faster on QuickJS** and **145 ms faster on Node** with a warm cache. The compiler followed 459 inputs across five entry points, including the 7,159,923-byte CommonJS implementation behind the Lens loader. Voice’s 42-byte entry re-exports a module that leads to 68 build inputs.
 
-| Package | QuickJS off | QuickJS on | QuickJS full | Node off | Node on |
+### Warm startup
+
+Median `createAgentSessionRuntime` in milliseconds over seven measured launches per mode. Stock means the compiler package was absent, not just disabled. Compiled means `--compile=on` with the [release-mode worker at eef5812](https://github.com/yannelli/pi-rust-compile/commit/eef5812), Bun 1.5.0 on PATH and Node 24.19.0 for the Node runs.
+
+| Package | Build inputs | QuickJS stock | QuickJS compiled | Node stock | Node compiled |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| @earendil-works/pi-voice 0.2.0 | 85 | 92 | 129 | 364 | 355 |
-| pi-lens 4.9.0 | 345 | 352 | 356 | 426 | 423 |
-| @gotgenes/pi-permission-system 58.1.0 | 136 | 143 | 1,104 | 452 | 455 |
-| pi-open-tui 0.5.1 | 84 | 92 | 268 | 364 | 372 |
-| All four | 433 | 444 | 1,567 | 632 | 642 |
+| @earendil-works/pi-voice 0.2.0 | 68 | 81 | 91 | 340 | 348 |
+| pi-lens 4.9.0 | 4 | 350 | 331 | 419 | 396 |
+| @gotgenes/pi-permission-system 58.1.0 | 362 | 147 | 132 | 453 | 363 |
+| pi-open-tui 0.5.1 | 25 | 91 | 95 | 340 | 333 |
+| **All four** | **459** | **424** | **362** | **594** | **449** |
 
-**For these four packages alone, leave compilation off.** All five entry files need imports. None qualify for native compilation. QuickJS `on` lets pi load their original modules but still pays for starting the compiler. In `full` mode QuickJS routes the whole dependency graph through asynchronous hooks. Node uses synchronous hooks in both `on` and `full`; the small Node differences are within the observed run-to-run variation.
+The combined improvement was 14.6% on QuickJS and 24.4% on Node. Individual results include the worker’s fixed startup and cache verification cost. Voice alone was slower on both engines. Open TUI was 4 ms slower on QuickJS and 7 ms faster on Node. Small differences can fall within normal run-to-run variation.
 
-The full optimizer reduced Voice’s 42-byte re-export to 36 bytes. Lens’s entry and build guard went from 3,219 bytes to 919 bytes combined. Its 6.9 MiB `core.cjs` stayed unchanged. The permission system entry went from 21,893 bytes to 7,722 and Open TUI’s from 16,559 to 7,676. Their imported files stayed with pi.
+### First launch
 
-Every mode returned the same command names over RPC. These tests did not record audio, run permission checks, exercise Lens tools or render the TUI.
+One observation per profile in milliseconds, before the measured rounds. Stock ran first. The compiled launch included the initial graph build using the same installed packages and profile, so some host and filesystem caches could already be warm. Neither timing includes package installation or downloading the Rust worker.
+
+| Package | QuickJS stock | QuickJS compiled | Node stock | Node compiled |
+| --- | ---: | ---: | ---: | ---: |
+| Voice | 86 | 115 | 355 | 392 |
+| Lens | 429 | 552 | 433 | 605 |
+| Permission System | 146 | 175 | 487 | 403 |
+| Open TUI | 90 | 115 | 351 | 353 |
+| All four | 512 | 567 | 654 | 649 |
+
+The test verifies cache hits for every entry after the first compiled launch. It compares command names over RPC, excluding `/compile`. The combined profile returned the same 31 names in both modes. It does not measure provider calls, audio capture, permission decisions, Lens tools or TUI rendering.
 
 To repeat the comparison with installed npm packages, use a release build of the worker. The script installs the specified packages in disposable profiles, warms up each mode and reverses mode order between rounds. It executes the extensions as the current user.
 
 ```sh
 cargo build --release --locked
 node scripts/bench-packages.mjs quickjs 7 @earendil-works/pi-voice@0.2.0 pi-lens@4.9.0 @gotgenes/pi-permission-system@58.1.0 pi-open-tui@0.5.1
-node scripts/bench-packages.mjs node 5 @earendil-works/pi-voice@0.2.0 pi-lens@4.9.0 @gotgenes/pi-permission-system@58.1.0 pi-open-tui@0.5.1
+node scripts/bench-packages.mjs node 7 @earendil-works/pi-voice@0.2.0 pi-lens@4.9.0 @gotgenes/pi-permission-system@58.1.0 pi-open-tui@0.5.1
 ```
 
 ## Compiler coverage

@@ -2,7 +2,7 @@
 
 # pi-rust-compile
 
-A Rust compiler for [pi-rust](https://github.com/yannelli/pi-rust) extensions. It generates native ARM64 or x86-64 code for simple handlers and optimizes whole JavaScript and TypeScript entry files for QuickJS or Node.
+Precompile [pi-rust](https://github.com/yannelli/pi-rust) extensions. The Rust worker uses Bun to bundle package dependencies and split lazy imports. QuickJS compiles the generated modules on pi’s prefetch threads. Node can reuse V8’s disk compile cache. Simple handlers can run as native ARM64 or x86-64 code.
 
 ## Install
 
@@ -10,7 +10,9 @@ A Rust compiler for [pi-rust](https://github.com/yannelli/pi-rust) extensions. I
 pi install git:yannelli/pi-rust-compile
 ```
 
-Start pi again and open **`/compile`**. Compilation is on by default. On first use, the extension downloads its Rust worker and verifies it against the SHA-256 pinned in the installed package. No Node.js or Cargo required.
+**Install [Bun](https://bun.com/docs/installation) on PATH for package compilation** (tested with 1.4.3 and 1.5.0). Restart pi and open **`/compile`**. Look for **Bundled** next to each package entry. Without Bun, native handlers and single-file optimization still work.
+
+Compilation is on by default. On first use, the extension downloads its Rust worker and verifies it against the SHA-256 pinned in the installed package. No separate Node.js or Cargo install is needed for QuickJS.
 
 **Requires a build that includes [pi-rust #585](https://github.com/yannelli/pi-rust/pull/585).** Install it as a user package. Older pi builds and project installs leave extensions unchanged.
 
@@ -18,15 +20,16 @@ Start pi again and open **`/compile`**. Compilation is on by default. On first u
 
 | Status in `/compile` | What runs |
 | --- | --- |
+| Bundled | A package built from its entries and dependencies. Lazy imports load on demand. |
 | Native | Machine code in the Rust worker. Constant results and simple equality checks run without a per-call worker request. |
 | Optimized | Compiled JavaScript in pi’s own runtime, including state, imports and async callbacks. |
 | Original | The unchanged module on your configured JavaScript runtime. |
 | Bypassed | A file you excluded. |
 | Off | Compilation is disabled. |
 
-The compiler strips TypeScript, folds constants, removes unused code and shortens local names. If that makes the whole extension eligible for native code, it uses the native path. Otherwise, it caches the optimized JavaScript. [Check the supported syntax](docs/compatibility.md).
+The first build takes extra time. Subsequent launches reuse the bundle after checking the source files, package metadata and build outputs. [See package benchmarks](docs/performance.md#npm-packages) for first and warm launches with Voice, Lens, Permission System and Open TUI.
 
-**QuickJS** optimizes self-contained factories by default. Files that need module hooks, including those with runtime imports, stay on pi’s normal loader. Use `pi --compile=full` to optimize their entries too. This can slow startup because the hook affects every dependency in the session. **Node** uses full optimization by default when synchronous hooks are available. [See package benchmarks](docs/performance.md#npm-packages).
+Use `--compile=on` for normal operation. `--compile=full` also enables slower asynchronous loader hooks for unbundled modules. It is not needed for package builds. [Compatibility and offline precompilation](docs/compatibility.md).
 
 ## How do I bypass an extension?
 
@@ -51,6 +54,6 @@ Flags override the corresponding environment variables. Temporary bypasses accep
 
 ## Does this replace QuickJS?
 
-No. Pi selects the files and calls each factory in registration order. Optimized modules keep pi’s runtime and dependency resolver. They are not standalone executables. If the worker is unavailable or fails verification, pi imports the original files.
+No. Pi selects the files and calls each factory in registration order. Bun builds the code but does not run the extensions. Pi still provides the runtime and SDK bindings. If the worker is unavailable or fails verification, pi imports the original files.
 
 [TypeScript example](examples/short.ts) · [Rust releases](https://github.com/yannelli/pi-rust-compile/releases) · [MIT license](LICENSE)
