@@ -1,4 +1,5 @@
-//! Offline compatibility check. Does not run any extension or access a pi profile.
+//! Offline compatibility check or a private worker for the extension loader.
+mod worker;
 use pi_rust_compile::compile;
 use serde_json::json;
 use std::{env, fs, path::Path, process::ExitCode};
@@ -6,6 +7,12 @@ use std::{env, fs, path::Path, process::ExitCode};
 fn main() -> ExitCode {
     let mut args = env::args().skip(1).peekable();
     match args.peek().map(String::as_str) {
+        Some("--worker") => {
+            return match worker::serve() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
         Some("--version" | "-V") => {
             println!("pi-rust-compile {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

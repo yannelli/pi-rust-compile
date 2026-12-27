@@ -9,7 +9,6 @@ license = "MIT"
 
 [dependencies]
 dynasmrt = "=5.1.0"
-# Match pi-js so the linked compiler reuses the host's parser.
 oxc_allocator = "=0.153.0"
 oxc_ast = "=0.153.0"
 oxc_parser = "=0.153.0"
