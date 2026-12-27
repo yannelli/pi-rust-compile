@@ -1,40 +1,127 @@
-//! Accept a module only if every runtime statement can be lowered.
+//! Native lowering is all-or-nothing. Other ES modules stay in the host engine.
 use crate::runtime::Module;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
-use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
+use oxc_parser::{Parser, ParserReturn};
+use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::SourceType;
 use serde_json::json;
 use std::path::Path;
 
 mod handler;
+mod optimize;
 mod tools;
 use handler::Handler;
 
-pub(super) fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
-    if source.len() > 64 * 1024
-        || !source.contains("export")
-        || !(source.contains(".on(")
-            || source.contains(".registerCommand(")
-            || source.contains(".registerTool("))
-    {
-        return None;
-    }
+pub(crate) const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
+
+pub enum Artifact {
+    Native(crate::Extension),
+    Optimized { code: String, standalone: bool },
+}
+
+fn parse<'a>(
+    arena: &'a Allocator,
+    path: &Path,
+    source: &'a str,
+) -> Option<(ParserReturn<'a>, Scoping)> {
     let kind = match path.extension()?.to_str()? {
         "js" | "mjs" => SourceType::mjs(),
         "ts" | "mts" => SourceType::ts(),
         _ => return None,
     };
-    let arena = Allocator::default();
-    let parsed = Parser::new(&arena, source, kind).parse();
-    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
+    let parsed = Parser::new(arena, source, kind).parse();
+    let record = &parsed.module_record;
+    if parsed.fatal_error
+        || !parsed.diagnostics.is_empty()
+        || !record
+            .local_export_entries
+            .iter()
+            .chain(&record.indirect_export_entries)
+            .any(|entry| entry.export_name.default_export_span().is_some())
+    {
         return None;
     }
+    let checked = SemanticBuilder::new_compiler()
+        .with_build_nodes(source.contains('@'))
+        .with_enum_eval(true)
+        .build(&parsed.program);
+    if !checked.diagnostics.is_empty()
+        || checked
+            .semantic
+            .nodes()
+            .iter()
+            .any(|node| node.kind().as_decorator().is_some())
+    {
+        return None;
+    }
+    let scoping = checked.semantic.into_scoping();
+    Some((parsed, scoping))
+}
+
+/// Prefer native code, including when optimization removes the last unsupported statement.
+pub fn build(path: &Path, source: &str) -> Option<Artifact> {
+    build_for_host(path, source, true)
+}
+
+pub(crate) fn build_for_host(path: &Path, source: &str, modules: bool) -> Option<Artifact> {
+    if source.len() > MAX_SOURCE_BYTES || !source.contains("export") {
+        return None;
+    }
+    let arena = Allocator::default();
+    let (parsed, scoping) = parse(&arena, path, source)?;
+    let program = parsed.program;
+    if source.len() <= 64 * 1024
+        && let Some(extension) = lower(&program)
+    {
+        return Some(Artifact::Native(extension));
+    }
+    // Don't optimize dependency graphs that pi will import unchanged.
+    if !modules
+        && parsed
+            .module_record
+            .requested_modules
+            .values()
+            .flatten()
+            .any(|request| !request.is_type)
+    {
+        return None;
+    }
+    let code = optimize::module(&arena, path, program, scoping)?;
+    let validation = Allocator::default();
+    let (parsed, scoping) = parse(&validation, Path::new("output.mjs"), &code)?;
+    if code.len() <= 64 * 1024
+        && let Some(extension) = lower(&parsed.program)
+    {
+        return Some(Artifact::Native(extension));
+    }
+    if let Some(factory) = optimize::standalone(&parsed, &scoping) {
+        return Some(Artifact::Optimized {
+            code: factory,
+            standalone: true,
+        });
+    }
+    modules.then_some(Artifact::Optimized {
+        code,
+        standalone: false,
+    })
+}
+
+/// Native-only compatibility check without optimization.
+pub fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
+    if source.len() > 64 * 1024 {
+        return None;
+    }
+    let arena = Allocator::default();
+    let (parsed, _) = parse(&arena, path, source)?;
+    lower(&parsed.program)
+}
+
+fn lower(program: &Program<'_>) -> Option<crate::Extension> {
     let mut module = Module::default();
     let mut found = false;
     let mut tools = tools::Tools::default();
-    for statement in &parsed.program.body {
+    for statement in &program.body {
         match statement {
             Statement::ImportDeclaration(import) if !found => tools.import(import)?,
             Statement::VariableDeclaration(decl) if !found => tools.declare(decl)?,
@@ -64,13 +151,7 @@ pub(super) fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
             _ => return None,
         }
     }
-    if !found
-        || !tools.done()
-        || !SemanticBuilder::new_compiler()
-            .build(&parsed.program)
-            .diagnostics
-            .is_empty()
-    {
+    if !found || !tools.done() {
         return None;
     }
     module.finish()
@@ -96,10 +177,14 @@ fn names<'a>(params: &'a FormalParameters<'a>) -> Option<Vec<&'a str>> {
 }
 
 fn string<'a>(expr: &'a Expression<'a>) -> Option<&'a str> {
-    let Expression::StringLiteral(s) = expr else {
-        return None;
-    };
-    (!s.lone_surrogates).then_some(s.value.as_str())
+    match expr {
+        Expression::StringLiteral(s) if !s.lone_surrogates => Some(s.value.as_str()),
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+            let part = template.quasis.first()?;
+            (!part.lone_surrogates).then_some(part.value.cooked?.as_str())
+        }
+        _ => None,
+    }
 }
 
 fn property<'a>(item: &'a ObjectPropertyKind<'a>) -> Option<(String, &'a Expression<'a>)> {
@@ -175,7 +260,13 @@ fn factory<'a>(
             };
         let mut handler = Handler::new(&registration, module);
         let instructions = handler.compile(callback)?;
-        registration["inputs"] = json!(handler.inputs);
+        let Handler { inputs, cases, .. } = handler;
+        if inputs.len() == 1
+            && let Some(keys) = cases
+        {
+            registration["cases"] = json!(keys);
+        }
+        registration["inputs"] = json!(inputs);
         module.bodies.push(instructions);
         module.registrations.push(registration);
     }

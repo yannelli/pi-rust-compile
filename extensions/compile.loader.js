@@ -1,5 +1,6 @@
 import { workerBinary } from "../runtime/binary.mjs";
 import { startWorker } from "../runtime/client.mjs";
+import { closeModules, installModules, moduleFactory, moduleSupport } from "../runtime/modules.mjs";
 
 let options;
 let worker;
@@ -8,7 +9,7 @@ const deferred = [];
 
 async function prepare(paths) {
     if (!worker) worker = startWorker(await workerBinary(options.agentDir));
-    return worker.call("prepare", { ...options, paths });
+    return worker.call("prepare", { ...options, paths, modules: moduleSupport(options.mode) });
 }
 
 // pi calls this once per discovery pass, with only the paths still available to this loader.
@@ -25,27 +26,46 @@ export async function loadExtensions(paths, { agentDir, flags }) {
     }
     try {
         const specs = await prepare(paths);
-        return new Map(specs.map(spec => [spec.path, factory(spec)]));
+        await installModules(specs, agentDir);
+        return new Map(specs.map(spec => [
+            spec.path, spec.handlers ? factory(spec) : moduleFactory(spec),
+        ]));
     } catch (error) {
         failure = error.message;
         worker?.close();
     }
 }
 
+// A caller can mutate a result. Keep the precomputed template private.
+function copyResult(value) {
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(copyResult);
+    const copy = { ...value };
+    for (const key of Object.keys(copy)) {
+        if (typeof copy[key] === "object") copy[key] = copyResult(copy[key]);
+    }
+    return copy;
+}
+
 function factory(spec) {
     return pi => {
-        spec.handlers.forEach(({ kind, inputs, constant, ...definition }, handler) => {
+        spec.handlers.forEach(({ kind, inputs, constant, dispatch, ...definition }, handler) => {
+            const cases = dispatch && new Map(dispatch.entries);
             const run = async (data, ctx) => {
-                const output = constant === undefined
-                    ? await worker.call("run", {
+                let output = constant;
+                if (cases) {
+                    const key = kind === "command" ? data : data[inputs[0]];
+                    if (typeof key !== "string") throw new TypeError("Expected a string");
+                    output = cases.has(key) ? cases.get(key) : dispatch.fallback;
+                } else if (output === undefined) {
+                    output = await worker.call("run", {
                         extension: spec.id, handler,
                         values: inputs.map(key => kind === "command" ? data : data[key]),
-                    })
-                    : constant;
+                    });
+                }
                 if (!output) return;
                 for (const [method, ...args] of output.ui) ctx.ui[method](...args);
-                if (constant && output.result) return JSON.parse(JSON.stringify(output.result));
-                return output.result;
+                return constant || cases ? copyResult(output.result) : output.result;
             };
             if (kind === "event") pi.on(definition.name, run);
             if (kind === "command") pi.registerCommand(definition.name, {
@@ -59,18 +79,21 @@ function factory(spec) {
 }
 
 export default function compile(pi) {
-    pi.registerFlag("compile", { type: "string", description: "Native compilation: on or off" });
+    pi.registerFlag("compile", { type: "string", description: "Compilation: on, full, native or off" });
     pi.registerFlag("compile-bypass", { type: "string", description: "Skip comma-separated filenames or paths" });
-    pi.on("session_shutdown", () => worker?.close());
+    pi.on("session_shutdown", () => {
+        closeModules();
+        return worker?.close();
+    });
     pi.registerCommand("compile", {
-        description: options && !failure ? "Manage native compilation" : "Check native compiler support",
+        description: options && !failure ? "Manage extension compilation" : "Check compiler support",
         async handler(_, ctx) {
             if (!options) {
                 ctx.ui.notify("Install as a user package on pi-rust with extension loader support.", "warning");
                 return;
             }
             if (failure) {
-                ctx.ui.notify("Native compilation unavailable: " + failure, "warning");
+                ctx.ui.notify("Compilation unavailable: " + failure, "warning");
                 return;
             }
             if (!worker) await prepare(deferred);
