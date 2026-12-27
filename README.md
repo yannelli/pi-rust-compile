@@ -12,7 +12,7 @@ pi install git:yannelli/pi-rust-compile
 
 Start pi again and open **`/compile`**. Compilation is on by default. No Node.js, Cargo, separate compiler download, or changes to your extensions.
 
-**Requires a pi-rust build with [compiler support](https://github.com/yannelli/pi-rust/pulls?q=is%3Apr+author%3Ayannelli+head%3Afeat%2Fnative-compiler).** On older builds, `/compile` reports that the loader is missing and leaves extensions unchanged.
+**Requires a build that includes [pi-rust #585](https://github.com/yannelli/pi-rust/pull/585).** On older builds, `/compile` reports that the loader is missing and leaves extensions unchanged.
 
 ## Which extensions compile?
 
