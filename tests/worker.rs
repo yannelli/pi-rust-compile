@@ -61,6 +61,20 @@ fn worker_reuses_the_session_across_batches_and_rejects_invalid_calls() {
         "Compile · 2/3 native"
     );
     assert!(call(json!({"op":"toggle", "choice":2}))["error"].is_null());
+    let stateful = dir.join("stateful.ts");
+    std::fs::write(
+        &stateful,
+        "export default pi => { let n: number = 0; pi.on('input', () => ++n) }",
+    )
+    .unwrap();
+    let request = json!({"op":"prepare", "modules":true, "paths":[stateful]});
+    let cold = call(request.clone());
+    let warm = call(request);
+    assert_eq!(cold["result"][0]["cached"], false);
+    assert_eq!(warm["result"][0]["cached"], true);
+    assert_eq!(warm["result"][0]["standalone"], true);
+    assert!(warm["result"][0]["code"].is_string());
+    assert_eq!(cold["result"][0]["code"], warm["result"][0]["code"]);
     assert!(child.wait().unwrap().success());
     let mut next = pi_rust_compile::Session::new(&dir, None, None).unwrap();
     assert!(next.prepare(&script).is_none());

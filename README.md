@@ -2,7 +2,7 @@
 
 # pi-rust-compile
 
-A Rust compiler for [pi-rust](https://github.com/yannelli/pi-rust) extensions. It turns compatible JavaScript and TypeScript handlers into native ARM64 or x86-64 machine code at load time. If any part of a file is unsupported, pi loads the original file instead.
+A Rust compiler for [pi-rust](https://github.com/yannelli/pi-rust) extensions. It generates native ARM64 or x86-64 code for simple handlers and optimizes whole JavaScript and TypeScript entry files for QuickJS or Node.
 
 ## Install
 
@@ -18,20 +18,24 @@ Start pi again and open **`/compile`**. Compilation is on by default. On first u
 
 | Status in `/compile` | What runs |
 | --- | --- |
-| Native | In-memory machine code. pi doesn't import the source file. |
+| Native | Machine code in the Rust worker. Constant results and simple equality checks run without a per-call worker request. |
+| Optimized | Compiled JavaScript in pi’s own runtime, including state, imports and async callbacks. |
 | Original | The unchanged module on your configured JavaScript runtime. |
 | Bypassed | A file you excluded. |
 | Off | Compilation is disabled. |
 
-The compiler supports simple **event handlers, slash commands, and tools**. Examples include input transforms, tool-name checks, notifications, and text results built from required string arguments. [See a TypeScript example](examples/short.ts) or [check the supported syntax](docs/compatibility.md).
+The compiler strips TypeScript, folds constants, removes unused code and shortens local names. If that makes the whole extension eligible for native code, it uses the native path. Otherwise, it caches the optimized JavaScript. [Check the supported syntax](docs/compatibility.md).
+
+Starting the worker and installing module hooks can cost more time than they save for small extensions. [See startup and handler measurements](docs/performance.md).
 
 ## How do I bypass an extension?
 
 Open `/compile`, choose **Bypass** next to a file, then run `/reload`. **Restore** removes a bypass. The menu saves exact paths in `pi-rust-compile.json` in your pi agent directory.
 
-For one run:
+For one run, use `native` to skip the JavaScript optimizer or `off` to skip both paths:
 
 ```sh
+pi --compile=native
 pi --compile=off
 pi --compile=on --compile-bypass=tools.ts,clock.js
 ```
@@ -47,8 +51,6 @@ Flags override the corresponding environment variables. Temporary bypasses accep
 
 ## Does this replace QuickJS?
 
-No. Pi passes selected files to an extension loader before importing them. A separate Rust process compiles compatible handlers and runs their machine code. The extension registers them through pi’s normal API. The original file never loads into QuickJS or Node unless the loader declines it.
+No. Pi selects the files and calls each factory in registration order. Optimized modules keep pi’s runtime and dependency resolver. They are not standalone executables. If the worker is unavailable or fails verification, pi imports the original files.
 
-Only the worker executable is cached. Generated code lives in memory until reload or shutdown. If the worker is missing or fails verification, pi loads the original files instead.
-
-[Startup measurements](docs/performance.md) · [Rust releases](https://github.com/yannelli/pi-rust-compile/releases) · [MIT license](LICENSE)
+[TypeScript example](examples/short.ts) · [Rust releases](https://github.com/yannelli/pi-rust-compile/releases) · [MIT license](LICENSE)

@@ -1,6 +1,18 @@
-# Native extension compatibility
+# Extension compatibility
 
-The compiler parses the whole file with Oxc. A file must export a default factory with one API parameter. Its body can register multiple handlers in source order. Files over 64 KiB, unsupported architectures, and systems that disallow executable mappings use the original loader.
+The loader processes only the entry paths pi offers in each discovery pass. Each file takes one path. The loader never registers part of a file and then tries the original.
+
+## Optimized JavaScript
+
+With `--compile=on` (the default), the Rust worker first tries native compilation. For other ES modules up to 2 MiB (`.js`, `.mjs`, `.ts`, `.mts`), Oxc checks syntax and bindings, transforms TypeScript, folds constants, removes dead branches and unused declarations, and minifies local identifiers. It keeps property, function and class names. The worker validates the generated JavaScript and tries native compilation again.
+
+A self-contained factory with only function declarations can compile directly as a strict function in pi’s runtime. Imports, top-level work, `import.meta` and `await` use the module loader. It supplies optimized source at the entry’s original URL when pi imports it. Relative imports, SDK bindings and live exports still use the host resolver. Dependencies are not bundled. Callbacks run in-process without sending events to Rust. Source locations and function text can differ from the original.
+
+Files with syntax errors, decorators, CommonJS globals that need pi’s loader, or no default export stay with pi. Hosts without module hooks and `--compile=native` use only the native subset. Once a module starts executing, a failure is reported to pi without retrying the original.
+
+## Native handlers
+
+Native compilation accepts files up to 64 KiB, including optimized output that fits that limit. The default factory takes one API parameter and can register multiple handlers in source order. Native code requires ARM64 or x86-64 and executable memory mappings.
 
 | API | Supported subset |
 | --- | --- |
@@ -9,9 +21,11 @@ The compiler parses the whole file with Oxc. A file must export a default factor
 | `pi.registerTool` | Static name, description, optional label, object schema, and execute function. Required string fields can be read from the parameters. |
 | `ctx.ui` | `notify`, `setStatus`, `setTitle`, `setEditorText`, and `setWorkingMessage` with supported text arguments. |
 
-Handlers can use string literals, template strings, early returns, and `if` / `else` with `===`, `!==`, `startsWith`, `endsWith`, or `includes` against a string literal. Results can contain objects, arrays, booleans, and text. An async declaration is fine; awaiting work falls back.
+Handlers can use string literals, template strings, early returns, and `if` / `else` with `===`, `!==`, `startsWith`, `endsWith`, or `includes` against a string literal. Results can contain objects, arrays, booleans, and text. An async declaration is fine; awaiting work requires the JavaScript runtime.
 
-Type-only imports are erased. Static tools can use the SDK's `defineTool` wrapper and `Type.Object` with required `Type.String` fields. Other runtime imports, mutable state, arbitrary calls, providers, custom renderers, and dynamic registrations use the original runtime. Unsupported code in even one branch sends the entire file back to pi. There is no partial registration.
+Type-only imports are erased. Static tools can use the SDK's `defineTool` wrapper and `Type.Object` with required `Type.String` fields. Other runtime imports, mutable state, providers, custom renderers and dynamic registrations require JavaScript.
+
+The worker evaluates input-independent handlers at load time. For a single input used only in strict equality or inequality checks against up to 16 distinct strings, it evaluates every case and a default. Pi looks up those results locally and returns a fresh copy. Other native handlers send just the fields they read over the worker’s private stdio pipes.
 
 ## Check files outside pi
 
@@ -21,10 +35,16 @@ The same [Rust binary](https://github.com/yannelli/pi-rust-compile/releases/late
 pi-rust-compile --json examples/short.ts
 ```
 
+The JSON report gives `mode` (`native`, `optimized` or `original`), `sourceBytes`, `codeBytes` and native handler metadata when applicable. It does not run the factory, resolve imports or populate the cache.
+
+## Cache and reload
+
+The worker stores one optimized JavaScript artifact per path in `<agentDir>/cache/pi-rust-compile/modules/`. It checks a SHA-256 digest over the compiler version, format, path, source and output before reuse. An edit or corrupt entry triggers recompilation. A cache write failure does not prevent loading. The cache contains executable JavaScript, so keep it private like the agent directory. Delete the modules directory to clear it. Native code stays in memory.
+
+Each loader owns one worker running as the current user. It is not a sandbox. Use `/reload` to reread source and settings or to restart an exited worker.
+
 ## Build and release
 
-Run `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked && node --test tests/loader.mjs`. The release workflow tests native builds and publishes checksummed archives. Conventional Commits determine the next version: `fix:` and `perf:` bump the patch, `feat:` bumps the minor, and `!:` or `BREAKING CHANGE:` bumps the major.
+Run `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo build --release --locked && node --test tests/loader.mjs`. With a loader-capable pi on PATH, run `node --test tests/pi.mjs` for QuickJS and Node integration. The release workflow tests native builds and publishes checksummed archives. Conventional Commits determine the next version: `fix:` and `perf:` bump the patch, `feat:` bumps the minor, and `!:` or `BREAKING CHANGE:` bumps the major.
 
 The release commit pins the worker version and each platform's SHA-256 in `runtime/builds.mjs`. The loader verifies the executable in `<agentDir>/cache/pi-rust-compile/<sha>/` before starting it. With `PI_OFFLINE=1`, a missing or invalid worker leaves the original files in use. Update the Git package to update the compiler independently of pi.
-
-Each loader owns one worker. The loader sends only file paths from the current pass and the fields each handler reads. Handlers with no variable inputs are evaluated once during preparation. Other handlers use a request over the worker's private stdio pipes. The worker runs as the current user, not in a sandbox. If it exits during a session, use `/reload` to rebuild the registrations.
