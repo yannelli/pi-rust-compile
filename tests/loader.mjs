@@ -65,12 +65,86 @@ test("worker handles concurrent calls, trust batches, flags and the menu", async
     assert.deepEqual(settings.bypass, [file]);
 });
 
+test("optimized modules run in order at the original URL with live imports and async state", async t => {
+    const { agentDir, load, activate, commands, events, pi } = await fixture(t);
+    const file = join(agentDir, "state #1.ts");
+    const second = join(agentDir, "second.mjs");
+    const helper = join(agentDir, "counter.mjs");
+    writeFileSync(helper, "export let count = 0; export function increment() { count++; }");
+    writeFileSync(file, `
+        import { count, increment } from "./counter.mjs";
+        enum Style { Upper, Lower }
+        export default async function install(api: unknown) {
+            let turns: number = 0;
+            const { increment: init } = await import("./counter.mjs");
+            init();
+            for (const name of ["one", "two"]) {
+                api.registerCommand(name, {
+                    description: import.meta.url,
+                    async handler(text: string) {
+                        const style = ++turns % 2 ? Style.Upper : Style.Lower;
+                        increment();
+                        const value = style === Style.Upper ? text.toUpperCase() : text.toLowerCase();
+                        return [await Promise.resolve(value), count, turns];
+                    }
+                });
+            }
+            api.on("input", e => e.text.trim());
+        }
+    `);
+    writeFileSync(second, `
+        import { count } from "./counter.mjs";
+        export default pi => pi.registerCommand("count", { handler: () => count });
+    `);
+    const batch = await load([file]);
+    const later = await load([second]);
+    activate();
+    assert.equal(commands.has("one"), false);
+    // Distinguish compiled output from a delayed import of the original TypeScript.
+    writeFileSync(file, "throw Error('the loader read the original file')");
+    await batch.get(file)(pi);
+    await later.get(second)(pi);
+    assert.equal(commands.get("one").description, pathToFileURL(file).href);
+    assert.deepEqual(await commands.get("one").handler("Pi"), ["PI", 2, 1]);
+    assert.deepEqual(await commands.get("two").handler("Pi"), ["pi", 3, 2]);
+    assert.equal(commands.get("count").handler(), 3);
+    assert.equal(events.get("input")({ text: " 🍊 " }), "🍊");
+    await commands.get("compile").handler("", { ui: { select(title, choices) {
+        assert.equal(title, "Compile · 0 native · 2 optimized · 2 total");
+        assert.match(choices[1], /Optimized/);
+    } } });
+});
+
+test("native-only, bypassed and invalid entries are not optimized", async t => {
+    for (const flags of [{ compile: "native" }, { "compile-bypass": "state.ts" }]) {
+        const { agentDir, load, activate } = await fixture(t);
+        const state = join(agentDir, "state.ts");
+        const invalid = join(agentDir, "invalid.js");
+        writeFileSync(state, "export default pi => { let n = 0; pi.on('input', () => ++n); }");
+        writeFileSync(invalid, "export default (");
+        assert.equal((await load([state, invalid], flags)).size, 0);
+        activate();
+        assert.throws(() => readFileSync(join(agentDir, "cache/pi-rust-compile/modules")), { code: "ENOENT" });
+    }
+});
+
+test("a throwing optimized factory is never retried", async t => {
+    const { agentDir, load, activate, pi } = await fixture(t);
+    const file = join(agentDir, "bad.mjs");
+    writeFileSync(file, 'export default pi => { pi.count++; throw Error("broken factory"); }');
+    const batch = await load([file]);
+    activate();
+    pi.count = 0;
+    await assert.rejects(batch.get(file)(pi), /broken factory/);
+    assert.equal(pi.count, 1);
+});
+
 test("disabled mode avoids worker downloads and corrupt binaries never run", async t => {
     const { binary, load, activate, commands } = await fixture(t);
     writeFileSync(binary, "not a worker");
     assert.equal(await load(["test.js"], { compile: "off" }), undefined);
     activate();
-    assert.equal(commands.get("compile").description, "Manage native compilation");
+    assert.equal(commands.get("compile").description, "Manage extension compilation");
     const second = await fixture(t);
     writeFileSync(second.binary, "not a worker");
     assert.equal(await second.load(["test.js"], { compile: "on" }), undefined);

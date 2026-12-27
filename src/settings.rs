@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Extension, compile};
+use crate::{Artifact, Extension, cache, compile, compiler::MAX_SOURCE_BYTES};
 
 #[derive(Default)]
 struct Settings {
@@ -44,6 +44,11 @@ impl Settings {
     }
 }
 
+pub enum Prepared {
+    Native(usize),
+    Optimized { code: String, cached: bool },
+}
+
 struct Entry {
     path: String,
     status: &'static str,
@@ -55,6 +60,8 @@ pub struct Session {
     path: PathBuf,
     saved: Settings,
     enabled: bool,
+    native_only: bool,
+    cache: PathBuf,
     bypass: BTreeSet<String>,
     entries: Vec<Entry>,
 }
@@ -65,13 +72,13 @@ impl Session {
         let path = agent_dir.join("pi-rust-compile.json");
         let saved = Settings::load(&path)?;
         let enabled = match mode {
-            Some("on" | "true" | "1") => true,
+            Some("on" | "native" | "true" | "1") => true,
             Some("off" | "false" | "0") => false,
             None => !saved.disabled,
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Expected compile mode on or off",
+                    "Expected compile mode on, native or off",
                 ));
             }
         };
@@ -86,18 +93,30 @@ impl Session {
             path,
             saved,
             enabled,
+            native_only: mode == Some("native"),
+            cache: agent_dir.join("cache/pi-rust-compile/modules"),
             bypass,
             entries: Vec::new(),
         })
     }
 
-    /// Only pass files the host has already selected for loading.
+    /// Native-only callers do not install an ES module hook.
     pub fn prepare(&mut self, path: &Path) -> Option<usize> {
+        match self.prepare_file(path, false)? {
+            Prepared::Native(id) => Some(id),
+            Prepared::Optimized { .. } => None,
+        }
+    }
+
+    /// Only pass files the host has already selected for loading.
+    pub fn prepare_file(&mut self, path: &Path, modules: bool) -> Option<Prepared> {
         let key = path.to_str()?;
         let name = path.file_name()?.to_str()?;
         if !matches!(path.extension()?.to_str()?, "js" | "ts" | "mjs" | "mts") {
             return None;
         }
+        let index = self.entries.len();
+        let mut prepared = None;
         let (status, extension) = if self.saved.bypass.contains(key)
             || self.bypass.contains(key)
             || self.bypass.contains(name)
@@ -105,18 +124,39 @@ impl Session {
             ("Bypassed", None)
         } else if !self.enabled {
             ("Off", None)
-        } else if let Some(extension) = build(path) {
-            ("Native", Some(extension))
         } else {
-            ("Original", None)
+            match self.build(path, modules && !self.native_only) {
+                Some((Artifact::Native(extension), _)) => {
+                    prepared = Some(Prepared::Native(index));
+                    ("Native", Some(extension))
+                }
+                Some((Artifact::Optimized(code), cached)) => {
+                    prepared = Some(Prepared::Optimized { code, cached });
+                    ("Optimized", None)
+                }
+                None => ("Original", None),
+            }
         };
-        let index = self.entries.len();
         self.entries.push(Entry {
             path: key.to_owned(),
             status,
             extension,
         });
-        self.extension(index).map(|_| index)
+        prepared
+    }
+
+    fn build(&self, path: &Path, modules: bool) -> Option<(Artifact, bool)> {
+        let meta = fs::metadata(path).ok()?;
+        let limit = if modules { MAX_SOURCE_BYTES } else { 64 * 1024 };
+        if !meta.is_file() || meta.len() > limit as u64 {
+            return None;
+        }
+        let source = fs::read_to_string(path).ok()?;
+        if modules {
+            cache::load(&self.cache, path, &source)
+        } else {
+            Some((Artifact::Native(compile(path, &source)?), false))
+        }
     }
 
     pub fn extension(&self, index: usize) -> Option<&Extension> {
@@ -151,10 +191,20 @@ impl Session {
             .iter()
             .filter(|entry| entry.extension.is_some())
             .count();
-        let status = if self.enabled {
+        let optimized = self
+            .entries
+            .iter()
+            .filter(|entry| entry.status == "Optimized")
+            .count();
+        let status = if !self.enabled {
+            "off".to_owned()
+        } else if optimized == 0 {
             format!("{count}/{} native", self.entries.len())
         } else {
-            "off".to_owned()
+            format!(
+                "{count} native · {optimized} optimized · {} total",
+                self.entries.len()
+            )
         };
         json!({"title":format!("Compile · {status}"),"choices":choices})
     }
@@ -186,12 +236,4 @@ impl Session {
         self.saved = next;
         Ok(())
     }
-}
-
-fn build(path: &Path) -> Option<Extension> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > 64 * 1024 {
-        return None;
-    }
-    compile(path, &fs::read_to_string(path).ok()?)
 }

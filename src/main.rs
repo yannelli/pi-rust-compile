@@ -1,6 +1,6 @@
 //! Offline compatibility check or a private worker for the extension loader.
 mod worker;
-use pi_rust_compile::compile;
+use pi_rust_compile::{Artifact, build};
 use serde_json::json;
 use std::{env, fs, path::Path, process::ExitCode};
 
@@ -19,7 +19,7 @@ fn main() -> ExitCode {
         }
         Some("--help" | "-h") | None => {
             println!(
-                "Usage: pi-rust-compile [--json] <file.ts|file.js>...\nCheck which files compile natively. No handlers are run."
+                "Usage: pi-rust-compile [--json] <file.ts|file.js>...\nCheck native and optimized output. No handlers are run."
             );
             return ExitCode::SUCCESS;
         }
@@ -40,21 +40,24 @@ fn main() -> ExitCode {
                 continue;
             }
         };
-        let extension = compile(path, &source);
-        let size = extension.as_ref().map_or(0, |e| e.machine_code().len());
-        let mode = if extension.is_some() {
-            "native"
-        } else {
-            "original"
+        let artifact = build(path, &source);
+        let (mode, size, handlers) = match &artifact {
+            Some(Artifact::Native(ext)) => (
+                "native",
+                ext.machine_code().len(),
+                Some(ext.registrations()),
+            ),
+            Some(Artifact::Optimized(code)) => ("optimized", code.len(), None),
+            None => ("original", 0, None),
         };
         if json {
             println!(
                 "{}",
                 json!({"path":name, "mode":mode, "codeBytes":size,
-                "handlers":extension.as_ref().map(|e| e.registrations())})
+                "sourceBytes":source.len(), "handlers":handlers})
             );
         } else {
-            println!("{mode:8} {name}  {size} bytes");
+            println!("{mode:9} {name}  {size} bytes");
         }
     }
     code

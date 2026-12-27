@@ -1,5 +1,6 @@
 import { workerBinary } from "../runtime/binary.mjs";
 import { startWorker } from "../runtime/client.mjs";
+import { closeModules, installModules, moduleFactory, supportsModules } from "../runtime/modules.mjs";
 
 let options;
 let worker;
@@ -8,7 +9,7 @@ const deferred = [];
 
 async function prepare(paths) {
     if (!worker) worker = startWorker(await workerBinary(options.agentDir));
-    return worker.call("prepare", { ...options, paths });
+    return worker.call("prepare", { ...options, paths, modules: supportsModules });
 }
 
 // pi calls this once per discovery pass, with only the paths still available to this loader.
@@ -25,7 +26,10 @@ export async function loadExtensions(paths, { agentDir, flags }) {
     }
     try {
         const specs = await prepare(paths);
-        return new Map(specs.map(spec => [spec.path, factory(spec)]));
+        installModules(specs);
+        return new Map(specs.map(spec => [
+            spec.path, spec.code === undefined ? factory(spec) : moduleFactory(spec.path),
+        ]));
     } catch (error) {
         failure = error.message;
         worker?.close();
@@ -59,18 +63,21 @@ function factory(spec) {
 }
 
 export default function compile(pi) {
-    pi.registerFlag("compile", { type: "string", description: "Native compilation: on or off" });
+    pi.registerFlag("compile", { type: "string", description: "Compilation: on, native or off" });
     pi.registerFlag("compile-bypass", { type: "string", description: "Skip comma-separated filenames or paths" });
-    pi.on("session_shutdown", () => worker?.close());
+    pi.on("session_shutdown", () => {
+        closeModules();
+        return worker?.close();
+    });
     pi.registerCommand("compile", {
-        description: options && !failure ? "Manage native compilation" : "Check native compiler support",
+        description: options && !failure ? "Manage extension compilation" : "Check compiler support",
         async handler(_, ctx) {
             if (!options) {
                 ctx.ui.notify("Install as a user package on pi-rust with extension loader support.", "warning");
                 return;
             }
             if (failure) {
-                ctx.ui.notify("Native compilation unavailable: " + failure, "warning");
+                ctx.ui.notify("Compilation unavailable: " + failure, "warning");
                 return;
             }
             if (!worker) await prepare(deferred);
