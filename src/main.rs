@@ -47,7 +47,7 @@ fn main() -> ExitCode {
                 ext.machine_code().len(),
                 Some(ext.registrations()),
             ),
-            Some(Artifact::Optimized(code)) => ("optimized", code.len(), None),
+            Some(Artifact::Optimized { code, .. }) => ("optimized", code.len(), None),
             None => ("original", 0, None),
         };
         if json {

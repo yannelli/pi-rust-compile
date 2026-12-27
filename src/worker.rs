@@ -48,8 +48,12 @@ fn dispatch(state: &mut Option<Session>, request: &Value) -> io::Result<Value> {
                         let extension = session.extension(id).ok_or(invalid)?;
                         claimed.push(json!({"path":path, "id":id, "handlers":handlers(extension)}));
                     }
-                    Some(Prepared::Optimized { code, cached }) => {
-                        claimed.push(json!({"path":path, "code":code, "cached":cached}));
+                    Some(Prepared::Optimized {
+                        code,
+                        standalone,
+                        cached,
+                    }) => {
+                        claimed.push(json!({"path":path, "code":code, "standalone":standalone, "cached":cached}));
                     }
                     None => {}
                 }

@@ -2,7 +2,7 @@
 use crate::runtime::Module;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
-use oxc_parser::Parser;
+use oxc_parser::{Parser, ParserReturn};
 use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::SourceType;
 use serde_json::json;
@@ -17,10 +17,14 @@ pub(crate) const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 pub enum Artifact {
     Native(crate::Extension),
-    Optimized(String),
+    Optimized { code: String, standalone: bool },
 }
 
-fn parse<'a>(arena: &'a Allocator, path: &Path, source: &'a str) -> Option<(Program<'a>, Scoping)> {
+fn parse<'a>(
+    arena: &'a Allocator,
+    path: &Path,
+    source: &'a str,
+) -> Option<(ParserReturn<'a>, Scoping)> {
     let kind = match path.extension()?.to_str()? {
         "js" | "mjs" => SourceType::mjs(),
         "ts" | "mts" => SourceType::ts(),
@@ -52,7 +56,7 @@ fn parse<'a>(arena: &'a Allocator, path: &Path, source: &'a str) -> Option<(Prog
         return None;
     }
     let scoping = checked.semantic.into_scoping();
-    Some((parsed.program, scoping))
+    Some((parsed, scoping))
 }
 
 /// Prefer native code, including when optimization removes the last unsupported statement.
@@ -61,7 +65,8 @@ pub fn build(path: &Path, source: &str) -> Option<Artifact> {
         return None;
     }
     let arena = Allocator::default();
-    let (program, scoping) = parse(&arena, path, source)?;
+    let (parsed, scoping) = parse(&arena, path, source)?;
+    let program = parsed.program;
     if source.len() <= 64 * 1024
         && let Some(extension) = lower(&program)
     {
@@ -69,13 +74,22 @@ pub fn build(path: &Path, source: &str) -> Option<Artifact> {
     }
     let code = optimize::module(&arena, path, program, scoping)?;
     let validation = Allocator::default();
-    let (program, _) = parse(&validation, Path::new("output.mjs"), &code)?;
+    let (parsed, scoping) = parse(&validation, Path::new("output.mjs"), &code)?;
     if code.len() <= 64 * 1024
-        && let Some(extension) = lower(&program)
+        && let Some(extension) = lower(&parsed.program)
     {
         return Some(Artifact::Native(extension));
     }
-    Some(Artifact::Optimized(code))
+    if let Some(factory) = optimize::standalone(&parsed, &scoping) {
+        return Some(Artifact::Optimized {
+            code: factory,
+            standalone: true,
+        });
+    }
+    Some(Artifact::Optimized {
+        code,
+        standalone: false,
+    })
 }
 
 /// Native-only compatibility check without optimization.
@@ -84,8 +98,8 @@ pub fn compile(path: &Path, source: &str) -> Option<crate::Extension> {
         return None;
     }
     let arena = Allocator::default();
-    let (program, _) = parse(&arena, path, source)?;
-    lower(&program)
+    let (parsed, _) = parse(&arena, path, source)?;
+    lower(&parsed.program)
 }
 
 fn lower(program: &Program<'_>) -> Option<crate::Extension> {

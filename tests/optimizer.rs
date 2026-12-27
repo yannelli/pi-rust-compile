@@ -24,7 +24,11 @@ fn optimizes_the_entire_typescript_module() {
     "#;
     let path = Path::new("commands.ts");
     assert!(compile(path, source).is_none());
-    let Artifact::Optimized(code) = build(path, source).unwrap() else {
+    let Artifact::Optimized {
+        code,
+        standalone: false,
+    } = build(path, source).unwrap()
+    else {
         panic!()
     };
     for removed in [
@@ -63,7 +67,7 @@ fn folded_constants_unlock_native_lowering() {
     assert!(compile(path, source).is_none());
     let ext = match build(path, source).unwrap() {
         Artifact::Native(ext) => ext,
-        Artifact::Optimized(code) => panic!("expected native code for {code}"),
+        Artifact::Optimized { code, .. } => panic!("expected native code for {code}"),
     };
     assert_eq!(ext.registrations()[0]["name"], "say");
 }
@@ -86,7 +90,10 @@ fn rejects_unsupported_and_invalid_modules() {
     let large = format!("/*{}*/{source}", "x".repeat(70_000));
     assert!(matches!(
         build(Path::new("index.mjs"), &large),
-        Some(Artifact::Optimized(_))
+        Some(Artifact::Optimized {
+            standalone: false,
+            ..
+        })
     ));
     let oversized = format!("/*{}*/{source}", "x".repeat(2 * 1024 * 1024));
     assert!(build(Path::new("index.js"), &oversized).is_none());

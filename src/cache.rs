@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-const FORMAT: &str = concat!("esm-1:", env!("CARGO_PKG_VERSION"));
+const FORMAT: &str = concat!("esm-2:", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn load(dir: &Path, path: &Path, source: &str) -> Option<(Artifact, bool)> {
     use std::fmt::Write as _;
@@ -18,34 +18,39 @@ pub(crate) fn load(dir: &Path, path: &Path, source: &str) -> Option<(Artifact, b
         .chain_update(FORMAT)
         .chain_update(name)
         .chain_update(Sha256::digest(source));
-    if let Some(code) = read(&entry, &key) {
-        return Some((Artifact::Optimized(code), true));
+    if let Some(artifact) = read(&entry, &key) {
+        return Some((artifact, true));
     }
     let artifact = build(path, source)?;
-    if let Artifact::Optimized(code) = &artifact {
+    if let Artifact::Optimized { code, standalone } = &artifact {
         // A read-only cache must not keep a valid extension from loading.
-        let _ = save(&entry, &key, code);
+        let _ = save(&entry, &key, code, *standalone);
     }
     Some((artifact, false))
 }
 
-fn read(entry: &Path, key: &Sha256) -> Option<String> {
+fn read(entry: &Path, key: &Sha256) -> Option<Artifact> {
     let meta = fs::symlink_metadata(entry).ok()?;
-    if !meta.is_file() || meta.len() > (MAX_SOURCE_BYTES + 32) as u64 {
+    if !meta.is_file() || meta.len() > (MAX_SOURCE_BYTES + 33) as u64 {
         return None;
     }
     let mut file = File::open(entry).ok()?;
     let mut expected = [0; 32];
     file.read_exact(&mut expected).ok()?;
+    let mut tag = [0];
+    file.read_exact(&mut tag).ok()?;
     let mut code = String::new();
     file.take((MAX_SOURCE_BYTES + 1) as u64)
         .read_to_string(&mut code)
         .ok()?;
-    let actual = key.clone().chain_update(&code).finalize();
-    (code.len() <= MAX_SOURCE_BYTES && actual[..] == expected).then_some(code)
+    let actual = key.clone().chain_update(tag).chain_update(&code).finalize();
+    (code.len() <= MAX_SOURCE_BYTES && actual[..] == expected).then_some(Artifact::Optimized {
+        code,
+        standalone: tag == [1],
+    })
 }
 
-fn save(entry: &Path, key: &Sha256, code: &str) -> io::Result<()> {
+fn save(entry: &Path, key: &Sha256, code: &str, standalone: bool) -> io::Result<()> {
     let mut dir = fs::DirBuilder::new();
     let mut options = File::options();
     #[cfg(unix)]
@@ -59,7 +64,9 @@ fn save(entry: &Path, key: &Sha256, code: &str) -> io::Result<()> {
     let tmp = entry.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = options.write(true).create_new(true).open(&tmp)?;
     let result = (|| {
-        file.write_all(&key.clone().chain_update(code).finalize())?;
+        let tag = [u8::from(standalone)];
+        file.write_all(&key.clone().chain_update(tag).chain_update(code).finalize())?;
+        file.write_all(&tag)?;
         file.write_all(code.as_bytes())?;
         drop(file);
         fs::rename(&tmp, entry)
@@ -80,7 +87,13 @@ mod tests {
         let path = Path::new("index.ts");
         let source = "export default pi => console.log('first')";
         let load_module = |source: &str| match load(&dir, path, source).unwrap() {
-            (Artifact::Optimized(code), hit) => (code, hit),
+            (
+                Artifact::Optimized {
+                    code,
+                    standalone: true,
+                },
+                hit,
+            ) => (code, hit),
             _ => panic!(),
         };
         let (code, hit) = load_module(source);
@@ -97,7 +110,7 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert!(matches!(
             load(&entry, path, source),
-            Some((Artifact::Optimized(_), false))
+            Some((Artifact::Optimized { .. }, false))
         ));
         fs::remove_dir_all(dir).unwrap();
     }

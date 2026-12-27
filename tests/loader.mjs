@@ -128,6 +128,26 @@ test("native-only, bypassed and invalid entries are not optimized", async t => {
     }
 });
 
+test("standalone factories keep strict mode, names and local state", async t => {
+    const { agentDir, load, activate, pi, events } = await fixture(t);
+    const file = join(agentDir, "standalone.ts");
+    writeFileSync(file, `
+        export default function (pi: any) {
+            let n: number = 0;
+            pi.on("input", e => [this, e.text.trim(), ++n]);
+        }
+    `);
+    const batch = await load([file]);
+    activate();
+    const install = batch.get(file);
+    assert.equal(install.name, "default");
+    assert.equal(events.has("input"), false);
+    install(pi);
+    const run = events.get("input");
+    assert.deepEqual(run({ text: " test " }), [undefined, "test", 1]);
+    assert.deepEqual(run({ text: " loop " }), [undefined, "loop", 2]);
+});
+
 test("a throwing optimized factory is never retried", async t => {
     const { agentDir, load, activate, pi } = await fixture(t);
     const file = join(agentDir, "bad.mjs");
@@ -135,7 +155,7 @@ test("a throwing optimized factory is never retried", async t => {
     const batch = await load([file]);
     activate();
     pi.count = 0;
-    await assert.rejects(batch.get(file)(pi), /broken factory/);
+    await assert.rejects(async () => batch.get(file)(pi), /broken factory/);
     assert.equal(pi.count, 1);
 });
 

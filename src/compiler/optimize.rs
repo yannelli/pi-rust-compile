@@ -1,11 +1,13 @@
 use oxc_allocator::Allocator;
-use oxc_ast::ast::Program;
+use oxc_ast::ast::{ExportDefaultDeclarationKind, Program, Statement};
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_minifier::{
     CompressOptions, CompressOptionsUnused, MangleOptions, MangleOptionsKeepNames, Minifier,
     MinifierOptions, TreeShakeOptions,
 };
+use oxc_parser::ParserReturn;
 use oxc_semantic::Scoping;
+use oxc_span::GetSpan;
 use oxc_transformer::{TransformOptions, Transformer};
 use std::path::Path;
 
@@ -56,4 +58,39 @@ pub(super) fn module<'a>(
         .build(&program)
         .code;
     (code.len() <= super::MAX_SOURCE_BYTES).then_some(code)
+}
+
+/// Isolated functions need neither a module loader nor a separate loader thread.
+pub(super) fn standalone(parsed: &ParserReturn<'_>, scoping: &Scoping) -> Option<String> {
+    let program = &parsed.program;
+    let [Statement::ExportDefaultDeclaration(export)] = program.body.as_slice() else {
+        return None;
+    };
+    let record = &parsed.module_record;
+    if !record.import_metas.is_empty()
+        || !record.dynamic_imports.is_empty()
+        // pi instruments await for async context propagation when it loads modules.
+        || program.source_text.contains("await")
+        || ["arguments", "eval"].iter().any(|name| scoping.root_unresolved_references().contains_key(*name))
+    {
+        return None;
+    }
+    match &export.declaration {
+        ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+            if let Some(name) = &f.id
+                && scoping.symbol_is_mutated(name.symbol_id.get()?)
+            {
+                return None;
+            }
+        }
+        ExportDefaultDeclarationKind::ArrowFunctionExpression(_) => {}
+        _ => return None,
+    }
+    Some(
+        export
+            .declaration
+            .span()
+            .source_text(program.source_text)
+            .to_owned(),
+    )
 }

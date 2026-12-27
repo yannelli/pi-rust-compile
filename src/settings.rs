@@ -46,7 +46,11 @@ impl Settings {
 
 pub enum Prepared {
     Native(usize),
-    Optimized { code: String, cached: bool },
+    Optimized {
+        code: String,
+        standalone: bool,
+        cached: bool,
+    },
 }
 
 struct Entry {
@@ -130,8 +134,12 @@ impl Session {
                     prepared = Some(Prepared::Native(index));
                     ("Native", Some(extension))
                 }
-                Some((Artifact::Optimized(code), cached)) => {
-                    prepared = Some(Prepared::Optimized { code, cached });
+                Some((Artifact::Optimized { code, standalone }, cached)) => {
+                    prepared = Some(Prepared::Optimized {
+                        code,
+                        standalone,
+                        cached,
+                    });
                     ("Optimized", None)
                 }
                 None => ("Original", None),
