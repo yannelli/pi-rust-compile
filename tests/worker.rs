@@ -75,6 +75,20 @@ fn worker_reuses_the_session_across_batches_and_rejects_invalid_calls() {
     assert_eq!(warm["result"][0]["standalone"], true);
     assert!(warm["result"][0]["code"].is_string());
     assert_eq!(cold["result"][0]["code"], warm["result"][0]["code"]);
+    let imported = dir.join("imported.ts");
+    std::fs::write(&imported, "export { default } from './src/index.ts';").unwrap();
+    let single = json!({"op":"prepare", "modules":"standalone", "paths":[imported, stateful]});
+    let check_standalone = |reply: Value| {
+        let entries = reply["result"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], stateful.to_str().unwrap());
+        assert_eq!(entries[0]["standalone"], true);
+    };
+    check_standalone(call(single.clone()));
+    let full = call(json!({"op":"prepare", "modules":true, "paths":[imported]}));
+    assert_eq!(full["result"][0]["standalone"], false);
+    assert_eq!(full["result"][0]["cached"], false);
+    check_standalone(call(single));
     assert!(child.wait().unwrap().success());
     let mut next = pi_rust_compile::Session::new(&dir, None, None).unwrap();
     assert!(next.prepare(&script).is_none());

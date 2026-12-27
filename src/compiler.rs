@@ -61,6 +61,10 @@ fn parse<'a>(
 
 /// Prefer native code, including when optimization removes the last unsupported statement.
 pub fn build(path: &Path, source: &str) -> Option<Artifact> {
+    build_for_host(path, source, true)
+}
+
+pub(crate) fn build_for_host(path: &Path, source: &str, modules: bool) -> Option<Artifact> {
     if source.len() > MAX_SOURCE_BYTES || !source.contains("export") {
         return None;
     }
@@ -71,6 +75,17 @@ pub fn build(path: &Path, source: &str) -> Option<Artifact> {
         && let Some(extension) = lower(&program)
     {
         return Some(Artifact::Native(extension));
+    }
+    // Don't optimize dependency graphs that pi will import unchanged.
+    if !modules
+        && parsed
+            .module_record
+            .requested_modules
+            .values()
+            .flatten()
+            .any(|request| !request.is_type)
+    {
+        return None;
     }
     let code = optimize::module(&arena, path, program, scoping)?;
     let validation = Allocator::default();
@@ -86,7 +101,7 @@ pub fn build(path: &Path, source: &str) -> Option<Artifact> {
             standalone: true,
         });
     }
-    Some(Artifact::Optimized {
+    modules.then_some(Artifact::Optimized {
         code,
         standalone: false,
     })

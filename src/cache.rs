@@ -1,5 +1,8 @@
 //! One replaceable entry per source path. Machine code never crosses the disk boundary.
-use crate::{Artifact, build, compiler::MAX_SOURCE_BYTES};
+use crate::{
+    Artifact,
+    compiler::{MAX_SOURCE_BYTES, build_for_host},
+};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -7,7 +10,12 @@ use std::path::Path;
 
 const FORMAT: &str = concat!("esm-3:", env!("CARGO_PKG_VERSION"));
 
-pub(crate) fn load(dir: &Path, path: &Path, source: &str) -> Option<(Artifact, bool)> {
+pub(crate) fn load(
+    dir: &Path,
+    path: &Path,
+    source: &str,
+    modules: bool,
+) -> Option<(Artifact, bool)> {
     use std::fmt::Write as _;
     let mut name = String::with_capacity(64);
     for byte in Sha256::digest(path.to_str()?.as_bytes()) {
@@ -19,9 +27,20 @@ pub(crate) fn load(dir: &Path, path: &Path, source: &str) -> Option<(Artifact, b
         .chain_update(name)
         .chain_update(Sha256::digest(source));
     if let Some(artifact) = read(&entry, &key) {
+        if !modules
+            && matches!(
+                artifact,
+                Artifact::Optimized {
+                    standalone: false,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
         return Some((artifact, true));
     }
-    let artifact = build(path, source)?;
+    let artifact = build_for_host(path, source, modules)?;
     if let Artifact::Optimized { code, standalone } = &artifact {
         // A read-only cache must not keep a valid extension from loading.
         let _ = save(&entry, &key, code, *standalone);
@@ -86,7 +105,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pi-module-cache-{}", std::process::id()));
         let path = Path::new("index.ts");
         let source = "export default pi => console.log('first')";
-        let load_module = |source: &str| match load(&dir, path, source).unwrap() {
+        let load_module = |source: &str| match load(&dir, path, source, true).unwrap() {
             (
                 Artifact::Optimized {
                     code,
@@ -109,7 +128,7 @@ mod tests {
         assert!(changed.contains("other"));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert!(matches!(
-            load(&entry, path, source),
+            load(&entry, path, source, true),
             Some((Artifact::Optimized { .. }, false))
         ));
         fs::remove_dir_all(dir).unwrap();

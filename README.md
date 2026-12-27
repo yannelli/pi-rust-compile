@@ -26,7 +26,7 @@ Start pi again and open **`/compile`**. Compilation is on by default. On first u
 
 The compiler strips TypeScript, folds constants, removes unused code and shortens local names. If that makes the whole extension eligible for native code, it uses the native path. Otherwise, it caches the optimized JavaScript. [Check the supported syntax](docs/compatibility.md).
 
-Starting the worker and installing module hooks can cost more time than they save for small extensions. [See startup and handler measurements](docs/performance.md).
+**QuickJS** optimizes self-contained factories by default. Files that need module hooks, including those with runtime imports, stay on pi’s normal loader. Use `pi --compile=full` to optimize their entries too. This can slow startup because the hook affects every dependency in the session. **Node** uses full optimization by default when synchronous hooks are available. [See package benchmarks](docs/performance.md#npm-packages).
 
 ## How do I bypass an extension?
 

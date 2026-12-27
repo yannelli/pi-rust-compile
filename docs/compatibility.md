@@ -4,9 +4,15 @@ The loader processes only the entry paths pi offers in each discovery pass. Each
 
 ## Optimized JavaScript
 
-With `--compile=on` (the default), the Rust worker first tries native compilation. For other ES modules up to 2 MiB (`.js`, `.mjs`, `.ts`, `.mts`), Oxc checks syntax and bindings, transforms TypeScript, folds constants, removes dead branches and unused declarations, and minifies local identifiers. It keeps property, function and class names. The worker validates the generated JavaScript and tries native compilation again.
+The Rust worker first tries native compilation. For eligible ES modules up to 2 MiB (`.js`, `.mjs`, `.ts`, `.mts`), Oxc checks syntax and bindings, transforms TypeScript, folds constants, removes dead branches and unused declarations, and minifies local identifiers. It keeps property, function and class names. The worker validates the generated JavaScript and tries native compilation again.
 
-A self-contained factory with only function declarations can compile directly as a strict function in pi’s runtime. Imports, top-level work, `import.meta` and `await` use the module loader. It supplies optimized source at the entry’s original URL when pi imports it. Relative imports, SDK bindings and live exports still use the host resolver. Dependencies are not bundled. Callbacks run in-process without sending events to Rust. Source locations and function text can differ from the original.
+A self-contained factory with only function declarations can compile directly as a strict function in pi’s runtime. Runtime imports, top-level work, `import.meta` and `await` need module hooks to run optimized output.
+
+- `--compile=on` (default) uses synchronous hooks where available. On QuickJS and older Node versions, files that need hooks stay on pi’s normal loader, even if a previous run cached optimized code.
+- `--compile=full` also allows asynchronous hooks. This routes dependency loading through a separate thread for the whole session. It can be significantly slower on QuickJS.
+- `--compile=native` skips JS optimization. `--compile=off` skips both paths.
+
+The hook supplies optimized source at the entry’s resolved URL when pi imports it. Relative imports, SDK bindings and live exports still use the host resolver. Dependencies are not bundled. Callbacks run in-process without sending events to Rust. Source locations and function text can differ from the original.
 
 Files with syntax errors, decorators, CommonJS globals that need pi’s loader, or no default export stay with pi. Hosts without module hooks and `--compile=native` use only the native subset. Once a module starts executing, a failure is reported to pi without retrying the original.
 
@@ -35,7 +41,7 @@ The same [Rust binary](https://github.com/yannelli/pi-rust-compile/releases/late
 pi-rust-compile --json examples/short.ts
 ```
 
-The JSON report gives `mode` (`native`, `optimized` or `original`), `sourceBytes`, `codeBytes` and native handler metadata when applicable. It does not run the factory, resolve imports or populate the cache.
+The offline check reports full compilation capability, not the active runtime’s hook policy. The JSON report gives `mode` (`native`, `optimized` or `original`), `sourceBytes`, `codeBytes` and native handler metadata when applicable. It does not run the factory, resolve imports or populate the cache.
 
 ## Cache and reload
 

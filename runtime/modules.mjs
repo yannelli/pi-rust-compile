@@ -2,7 +2,12 @@ import { realpathSync } from "node:fs";
 import Module from "node:module";
 import { pathToFileURL } from "node:url";
 
-export const supportsModules = typeof Module.registerHooks === "function" || typeof Module.register === "function";
+export function moduleSupport(mode) {
+    if (typeof Module.registerHooks === "function") return true;
+    if (typeof Module.register !== "function") return false;
+    // Async hooks move every dependency in the session through a loader thread.
+    return mode === "full" ? true : "standalone";
+}
 
 // QuickJS and older Node run async module hooks in a dedicated loader thread.
 const sources = new Map();

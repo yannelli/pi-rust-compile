@@ -137,7 +137,7 @@ test("optimized modules run in order at the original URL with live imports and a
         import { count } from "./counter.mjs";
         export default pi => pi.registerCommand("count", { handler: () => count });
     `);
-    const batch = await load([file]);
+    const batch = await load([file], { compile: "full" });
     const later = await load([second]);
     activate();
     assert.equal(commands.has("one"), false);

@@ -1,6 +1,6 @@
 import { workerBinary } from "../runtime/binary.mjs";
 import { startWorker } from "../runtime/client.mjs";
-import { closeModules, installModules, moduleFactory, supportsModules } from "../runtime/modules.mjs";
+import { closeModules, installModules, moduleFactory, moduleSupport } from "../runtime/modules.mjs";
 
 let options;
 let worker;
@@ -9,7 +9,7 @@ const deferred = [];
 
 async function prepare(paths) {
     if (!worker) worker = startWorker(await workerBinary(options.agentDir));
-    return worker.call("prepare", { ...options, paths, modules: supportsModules });
+    return worker.call("prepare", { ...options, paths, modules: moduleSupport(options.mode) });
 }
 
 // pi calls this once per discovery pass, with only the paths still available to this loader.
@@ -79,7 +79,7 @@ function factory(spec) {
 }
 
 export default function compile(pi) {
-    pi.registerFlag("compile", { type: "string", description: "Compilation: on, native or off" });
+    pi.registerFlag("compile", { type: "string", description: "Compilation: on, full, native or off" });
     pi.registerFlag("compile-bypass", { type: "string", description: "Skip comma-separated filenames or paths" });
     pi.on("session_shutdown", () => {
         closeModules();

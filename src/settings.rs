@@ -44,6 +44,13 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Native,
+    Standalone,
+    Module,
+}
+
 pub enum Prepared {
     Native(usize),
     Optimized {
@@ -76,13 +83,13 @@ impl Session {
         let path = agent_dir.join("pi-rust-compile.json");
         let saved = Settings::load(&path)?;
         let enabled = match mode {
-            Some("on" | "native" | "true" | "1") => true,
+            Some("on" | "full" | "native" | "true" | "1") => true,
             Some("off" | "false" | "0") => false,
             None => !saved.disabled,
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Expected compile mode on, native or off",
+                    "Expected compile mode on, full, native or off",
                 ));
             }
         };
@@ -106,14 +113,14 @@ impl Session {
 
     /// Native-only callers do not install an ES module hook.
     pub fn prepare(&mut self, path: &Path) -> Option<usize> {
-        match self.prepare_file(path, false)? {
+        match self.prepare_file(path, Target::Native)? {
             Prepared::Native(id) => Some(id),
             Prepared::Optimized { .. } => None,
         }
     }
 
     /// Only pass files the host has already selected for loading.
-    pub fn prepare_file(&mut self, path: &Path, modules: bool) -> Option<Prepared> {
+    pub fn prepare_file(&mut self, path: &Path, target: Target) -> Option<Prepared> {
         let key = path.to_str()?;
         let name = path.file_name()?.to_str()?;
         if !matches!(path.extension()?.to_str()?, "js" | "ts" | "mjs" | "mts") {
@@ -129,7 +136,7 @@ impl Session {
         } else if !self.enabled {
             ("Off", None)
         } else {
-            match self.build(path, modules && !self.native_only) {
+            match self.build(path, target) {
                 Some((Artifact::Native(extension), _)) => {
                     prepared = Some(Prepared::Native(index));
                     ("Native", Some(extension))
@@ -153,18 +160,18 @@ impl Session {
         prepared
     }
 
-    fn build(&self, path: &Path, modules: bool) -> Option<(Artifact, bool)> {
+    fn build(&self, path: &Path, target: Target) -> Option<(Artifact, bool)> {
         let meta = fs::metadata(path).ok()?;
-        let limit = if modules { MAX_SOURCE_BYTES } else { 64 * 1024 };
+        let native = self.native_only || target == Target::Native;
+        let limit = if native { 64 * 1024 } else { MAX_SOURCE_BYTES };
         if !meta.is_file() || meta.len() > limit as u64 {
             return None;
         }
         let source = fs::read_to_string(path).ok()?;
-        if modules {
-            cache::load(&self.cache, path, &source)
-        } else {
-            Some((Artifact::Native(compile(path, &source)?), false))
+        if native {
+            return Some((Artifact::Native(compile(path, &source)?), false));
         }
+        cache::load(&self.cache, path, &source, target == Target::Module)
     }
 
     pub fn extension(&self, index: usize) -> Option<&Extension> {

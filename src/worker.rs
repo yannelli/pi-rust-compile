@@ -1,5 +1,5 @@
 //! One private stdin/stdout stream per loader. EOF drops the session and all executable pages.
-use pi_rust_compile::{Extension, Prepared, Session};
+use pi_rust_compile::{Extension, Prepared, Session, Target};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -40,10 +40,15 @@ fn dispatch(state: &mut Option<Session>, request: &Value) -> io::Result<Value> {
     let session = state.as_mut().ok_or(invalid)?;
     match op {
         "prepare" => {
+            let target = match &request["modules"] {
+                Value::Bool(true) => Target::Module,
+                Value::String(s) if s == "standalone" => Target::Standalone,
+                _ => Target::Native,
+            };
             let mut claimed = Vec::new();
             for file in request["paths"].as_array().ok_or(invalid)? {
                 let path = file.as_str().ok_or(invalid)?;
-                match session.prepare_file(Path::new(path), request["modules"] == true) {
+                match session.prepare_file(Path::new(path), target) {
                     Some(Prepared::Native(id)) => {
                         let extension = session.extension(id).ok_or(invalid)?;
                         claimed.push(json!({"path":path, "id":id, "handlers":handlers(extension)}));
