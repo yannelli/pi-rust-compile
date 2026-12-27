@@ -11,7 +11,11 @@ license = "MIT"
 dynasmrt = "=5.1.0"
 oxc_allocator = "=0.153.0"
 oxc_ast = "=0.153.0"
+oxc_codegen = { version = "=0.153.0", default-features = false }
+oxc_minifier = "=0.153.0"
 oxc_parser = "=0.153.0"
 oxc_semantic = "=0.153.0"
 oxc_span = "=0.153.0"
+oxc_transformer = "=0.153.0"
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
+sha2 = "=0.11.3"
