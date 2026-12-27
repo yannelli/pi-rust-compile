@@ -1,0 +1,10 @@
+{
+  "name": "pi-rust-compile",
+  "version": "0.1.0",
+  "description": "Compile compatible JavaScript and TypeScript extensions to native code in pi-rust",
+  "license": "MIT",
+  "private": true,
+  "repository": "github:yannelli/pi-rust-compile",
+  "keywords": ["pi-package", "pi-rust", "typescript", "native", "compiler"],
+  "pi": { "extensions": ["./activate.js"] }
+}
